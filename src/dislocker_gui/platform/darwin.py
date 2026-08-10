@@ -16,8 +16,15 @@ from dislocker_gui.platform.dislocker_cmd import (
     assert_safe_device,
     assert_safe_volume_label,
     build_dislocker_argv,
+    merge_env,
+    wait_for_dislocker_file,
 )
 from dislocker_gui.util import paths
+from dislocker_gui.util.bitlocker import (
+    ProbeStatus,
+    looks_like_non_bitlocker,
+    probe_bitlocker_device_result,
+)
 from dislocker_gui.util.proc import run
 
 
@@ -29,44 +36,88 @@ def _friendly_dislocker_error(stderr: str, code: int) -> str:
     return text or f"dislocker failed (exit {code})"
 
 
-def parse_diskutil_plist(data: dict) -> list[DiskEntry]:
-    """Parse diskutil list -plist structure into DiskEntry rows."""
+def parse_diskutil_plist(data: dict, *, probe: bool = True) -> tuple[list[DiskEntry], list[str]]:
+    """
+    Parse diskutil list -plist structure into DiskEntry rows.
+
+    Returns ``(entries, permission_denied_devices)`` where the second list holds
+    devices that looked like BitLocker candidates but could not be read.
+    """
     entries: list[DiskEntry] = []
+    denied: list[str] = []
     for disk in data.get("AllDisksAndPartitions", []) or []:
         disk_id = disk.get("DeviceIdentifier")
+        partitions = disk.get("Partitions") or []
         if disk_id:
+            device = f"/dev/{disk_id}"
+            # Whole-disk rows matter on macOS: BitLocker volumes often appear
+            # with no readable partition table (label "disk", empty Content).
+            bitlocker = False
+            fstype = ""
+            label = "disk"
+            size_bytes = _size_bytes(disk.get("Size"))
+            if probe and not partitions:
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
+            if bitlocker:
+                fstype = "BitLocker"
+                label = "BitLocker"
             entries.append(
                 DiskEntry(
-                    device=f"/dev/{disk_id}",
+                    device=device,
                     size=_fmt_size(disk.get("Size")),
-                    label="disk",
-                    fstype="",
+                    label=label,
+                    fstype=fstype,
                     removable=False,
-                    bitlocker=False,
+                    bitlocker=bitlocker,
+                    size_bytes=size_bytes,
                 )
             )
-        for part in disk.get("Partitions", []) or []:
+        for part in partitions:
             part_id = part.get("DeviceIdentifier")
             if not part_id:
                 continue
-            name = part.get("VolumeName") or part.get("Content") or "partition"
-            content = (part.get("Content") or "").lower()
+            content = str(part.get("Content") or "")
+            name = part.get("VolumeName") or content or "partition"
+            content_l = content.lower()
+            device = f"/dev/{part_id}"
+            bitlocker = "bitlocker" in content_l or "fve" in content_l
+            if not bitlocker and probe and not looks_like_non_bitlocker(content):
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
+            fstype = content
+            label = str(name)
+            if bitlocker:
+                fstype = "BitLocker"
+                if not part.get("VolumeName"):
+                    label = "BitLocker"
             entries.append(
                 DiskEntry(
-                    device=f"/dev/{part_id}",
+                    device=device,
                     size=_fmt_size(part.get("Size")),
-                    label=str(name),
-                    fstype=str(part.get("Content") or ""),
+                    label=label,
+                    fstype=fstype,
                     removable=False,
-                    bitlocker="bitlocker" in content,
+                    bitlocker=bitlocker,
                     mountpoint="",
+                    size_bytes=_size_bytes(part.get("Size")),
                 )
             )
-    return entries
+    entries.sort(key=lambda e: (not e.bitlocker, e.device))
+    return entries, denied
 
 
 class DarwinDiskProvider:
     """Enumerate disks via diskutil list -plist."""
+
+    def __init__(self) -> None:
+        self.last_probe_denied: list[str] = []
 
     def list_disks(self) -> list[DiskEntry]:
         proc = subprocess.run(
@@ -79,7 +130,9 @@ class DarwinDiskProvider:
             err = proc.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(err or "diskutil list failed")
         data = plistlib.loads(proc.stdout)
-        return parse_diskutil_plist(data)
+        entries, denied = parse_diskutil_plist(data)
+        self.last_probe_denied = denied
+        return entries
 
 
 class DarwinMountBackend:
@@ -122,14 +175,19 @@ class DarwinMountBackend:
 
         try:
             log(f"Unlocking {req.volume} with dislocker…")
-            argv, stdin = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
-            result = run(argv, stdin_data=stdin, timeout=180)
+            argv, stdin, env_updates = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
+            result = run(argv, stdin_data=stdin, timeout=180, env=merge_env(env_updates))
             if not result.ok:
                 raise RunnerError(_friendly_dislocker_error(result.stderr, result.returncode))
 
-            dislocker_file = fuse_mp / "dislocker-file"
-            if not dislocker_file.exists():
-                raise RunnerError("dislocker did not create dislocker-file")
+            try:
+                dislocker_file = wait_for_dislocker_file(fuse_mp)
+            except FileNotFoundError as exc:
+                detail = (result.stderr or result.stdout or "").strip()
+                message = str(exc)
+                if detail:
+                    message = f"{message}\n{detail}"
+                raise RunnerError(message) from exc
 
             log("Attaching decrypted image with hdiutil…")
             attach = run(
@@ -304,6 +362,13 @@ def _mount_fs(
     res = run(argv, timeout=60)
     if not res.ok:
         raise RunnerError(res.stderr.strip() or f"{helper} failed")
+
+
+def _size_bytes(num_bytes: object) -> int | None:
+    try:
+        return int(float(num_bytes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _fmt_size(num_bytes: object) -> str:

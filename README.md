@@ -6,7 +6,7 @@ dislocker-gui does **not** reimplement BitLocker cryptography. It orchestrates a
 
 ## Features
 
-- List disks/partitions (BitLocker filter on Linux via `lsblk`)
+- List disks/partitions with BitLocker detection (`lsblk` / on-disk `-FVE-FS-` probe) and filter
 - Unlock with **password**, **recovery key**, or **`.bek` file**
 - Platform-correct mount pipeline (Linux loop mount / macOS `hdiutil` + NTFS/FAT helpers)
 - **Read-only by default** (write mode requires confirmation)
@@ -71,7 +71,7 @@ chmod +x run.sh
 1. Launch `dislocker-gui` (or `./run.sh`).
 2. Confirm the dependency banner is green (or address the listed missing tools).
 3. Select a BitLocker volume → choose unlock method → enter credential.
-4. Click **Unlock & Mount**.
+4. Click **Unlock Mount**.
 5. Browse files; when finished click **Safely Eject**.
 
 Always use **Safely Eject** in this app. Ejecting only from a file manager can leave the FUSE layer mounted and risks data loss.
@@ -102,7 +102,8 @@ After installing system dependencies, verify on a real BitLocker volume:
 
 ### macOS notes
 
-- Launch with `sudo ./run.sh`
+- Launch with `sudo ./run.sh` (needed to open `/dev/disk*` and detect BitLocker signatures)
+- Whole disks with no partition table are probed for `-FVE-FS-` and shown as BitLocker when matched
 - NTFS volumes need `ntfs-3g`; FAT/ExFAT BitLocker To Go uses system mount helpers
 - Approve macFUSE when prompted by macOS
 

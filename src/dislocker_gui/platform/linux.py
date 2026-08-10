@@ -15,13 +15,19 @@ from dislocker_gui.platform.dislocker_cmd import (
     assert_safe_device,
     assert_safe_volume_label,
     build_dislocker_argv,
+    merge_env,
+    wait_for_dislocker_file,
 )
 from dislocker_gui.util import paths
+from dislocker_gui.util.bitlocker import ProbeStatus, probe_bitlocker_device_result
 from dislocker_gui.util.proc import run
 
 
 class LinuxDiskProvider:
     """Enumerate block devices via lsblk JSON."""
+
+    def __init__(self) -> None:
+        self.last_probe_denied: list[str] = []
 
     def list_disks(self) -> list[DiskEntry]:
         """Return partitions (and disks) from lsblk."""
@@ -36,31 +42,45 @@ class LinuxDiskProvider:
         except json.JSONDecodeError as exc:
             raise RuntimeError("lsblk returned invalid JSON") from exc
         entries: list[DiskEntry] = []
+        denied: list[str] = []
         for node in data.get("blockdevices", []) or []:
-            self._walk(node, entries)
+            self._walk(node, entries, denied)
+        self.last_probe_denied = denied
         # Prefer BitLocker / removable partitions first.
         entries.sort(key=lambda e: (not e.bitlocker, not e.removable, e.device))
         return entries
 
-    def _walk(self, node: dict, out: list[DiskEntry]) -> None:
+    def _walk(self, node: dict, out: list[DiskEntry], denied: list[str]) -> None:
         device = node.get("path") or f"/dev/{node.get('name', '')}"
         typ = (node.get("type") or "").lower()
         if typ in {"part", "disk", "crypt", "loop"}:
             fstype = node.get("fstype") or ""
+            mountpoint = node.get("mountpoint") or ""
             size = _fmt_size(node.get("size"))
+            bitlocker = fstype.lower() == "bitlocker"
+            # When blkid/lsblk omit a type (common for some BitLocker volumes),
+            # probe the first sector. Skip mounted nodes and known types.
+            if not bitlocker and not mountpoint and typ in {"part", "disk"} and not fstype:
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
+                    fstype = "BitLocker"
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
             out.append(
                 DiskEntry(
                     device=device,
                     size=size,
-                    label=node.get("label") or "",
-                    fstype=fstype,
+                    label=node.get("label") or ("BitLocker" if bitlocker else ""),
+                    fstype=fstype or ("BitLocker" if bitlocker else ""),
                     removable=bool(node.get("rm")),
-                    bitlocker=fstype.lower() == "bitlocker",
-                    mountpoint=node.get("mountpoint") or "",
+                    bitlocker=bitlocker,
+                    mountpoint=mountpoint,
+                    size_bytes=_size_bytes(node.get("size")),
                 )
             )
         for child in node.get("children") or []:
-            self._walk(child, out)
+            self._walk(child, out, denied)
 
 
 class LinuxMountBackend:
@@ -100,14 +120,19 @@ class LinuxMountBackend:
 
         try:
             log(f"Unlocking {req.volume} with dislocker…")
-            argv, stdin = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
-            result = run(argv, stdin_data=stdin, timeout=180)
+            argv, stdin, env_updates = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
+            result = run(argv, stdin_data=stdin, timeout=180, env=merge_env(env_updates))
             if not result.ok:
                 raise RunnerError(_friendly_dislocker_error(result.stderr, result.returncode))
 
-            dislocker_file = fuse_mp / "dislocker-file"
-            if not dislocker_file.exists():
-                raise RunnerError("dislocker did not create dislocker-file")
+            try:
+                dislocker_file = wait_for_dislocker_file(fuse_mp)
+            except FileNotFoundError as exc:
+                detail = (result.stderr or result.stdout or "").strip()
+                message = str(exc)
+                if detail:
+                    message = f"{message}\n{detail}"
+                raise RunnerError(message) from exc
 
             fstype = _probe_fstype(str(dislocker_file), deps)
             session.filesystem = fstype
@@ -218,6 +243,13 @@ def _cleanup_staging(session: MountSession) -> None:
                 shutil.rmtree(parent, ignore_errors=True)
         except OSError:
             pass
+
+
+def _size_bytes(num_bytes: object) -> int | None:
+    try:
+        return int(float(num_bytes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _fmt_size(num_bytes: object) -> str:

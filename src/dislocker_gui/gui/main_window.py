@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
+    QSplitter,
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
@@ -31,13 +32,28 @@ from PySide6.QtWidgets import (
 
 from dislocker_gui import __version__
 from dislocker_gui.deps import discover_deps
-from dislocker_gui.disks import list_disk_entries
+from dislocker_gui.disks import list_disks
+from dislocker_gui.gui.branding import brand_font, make_app_icon
 from dislocker_gui.gui.styles import APP_STYLE
 from dislocker_gui.gui.workers import MountWorker, UnmountWorker
 from dislocker_gui.models import DepsStatus, DiskEntry, MountRequest, MountSession, UnlockMethod
 from dislocker_gui.runner import open_folder, reconcile_session
 from dislocker_gui.session import load_session
 from dislocker_gui.util.paths import session_path
+
+
+class _SortableItem(QTableWidgetItem):
+    """Table item that sorts by UserRole+1 when present, else by display text."""
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:  # type: ignore[override]
+        left = self.data(Qt.ItemDataRole.UserRole + 1)
+        right = other.data(Qt.ItemDataRole.UserRole + 1)
+        if left is not None and right is not None:
+            try:
+                return left < right
+            except TypeError:
+                return str(left) < str(right)
+        return self.text().lower() < other.text().lower()
 
 
 class MainWindow(QMainWindow):
@@ -56,6 +72,7 @@ class MainWindow(QMainWindow):
         if mock:
             title += " [mock]"
         self.setWindowTitle(title)
+        self.setWindowIcon(make_app_icon())
         self.setMinimumSize(860, 700)
         self.setStyleSheet(APP_STYLE)
 
@@ -65,17 +82,25 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(12)
 
-        # Header
-        header = QVBoxLayout()
-        title_lbl = QLabel("BitLocker unlock")
-        title_lbl.setObjectName("titleLabel")
-        subtitle = QLabel(
-            "Select a volume, unlock it with your password or recovery key, then Safely Eject when done."
-        )
-        subtitle.setObjectName("subtitleLabel")
-        subtitle.setWordWrap(True)
-        header.addWidget(title_lbl)
-        header.addWidget(subtitle)
+        # Brand header
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        logo = QLabel()
+        logo.setObjectName("brandLogo")
+        logo.setPixmap(make_app_icon().pixmap(44, 44))
+        logo.setFixedSize(44, 44)
+        header.addWidget(logo, alignment=Qt.AlignmentFlag.AlignTop)
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(2)
+        brand = QLabel("dislocker-gui")
+        brand.setObjectName("brandLabel")
+        brand.setFont(brand_font(22))
+        tagline = QLabel("BitLocker unlock for Linux and macOS")
+        tagline.setObjectName("subtitleLabel")
+        tagline.setWordWrap(True)
+        brand_col.addWidget(brand)
+        brand_col.addWidget(tagline)
+        header.addLayout(brand_col, stretch=1)
         layout.addLayout(header)
 
         # Deps banner
@@ -117,13 +142,24 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setMinimumHeight(160)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setSortingEnabled(True)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setStretchLastSection(False)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Device
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Size
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Label
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Type
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)  # Status
+        self.table.setMinimumHeight(120)
+        self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.cellDoubleClicked.connect(self._on_row_activated)
-        vol_layout.addWidget(self.table)
+        vol_layout.addWidget(self.table, stretch=1)
 
         self.empty_label = QLabel(
             "No volumes to show.\nPlug in a BitLocker drive and click Refresh, "
@@ -132,8 +168,18 @@ class MainWindow(QMainWindow):
         self.empty_label.setObjectName("emptyState")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.hide()
-        vol_layout.addWidget(self.empty_label)
-        layout.addWidget(vol_card, stretch=2)
+        vol_layout.addWidget(self.empty_label, stretch=1)
+
+        # Splitter so the volumes list can be resized vs unlock/activity below.
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+        splitter.addWidget(vol_card)
+
+        bottom = QWidget()
+        bottom_layout = QVBoxLayout(bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(12)
 
         # Mounted status card (visible when mounted)
         self.mounted_card = QFrame()
@@ -162,7 +208,7 @@ class MainWindow(QMainWindow):
         mounted_btns.addStretch(1)
         mounted_layout.addLayout(mounted_btns)
         self.mounted_card.hide()
-        layout.addWidget(self.mounted_card)
+        bottom_layout.addWidget(self.mounted_card)
 
         # Unlock card (hidden while mounted)
         self.unlock_card = QFrame()
@@ -220,7 +266,7 @@ class MainWindow(QMainWindow):
         act_layout.addLayout(opts)
 
         btn_row = QHBoxLayout()
-        self.mount_btn = QPushButton("Unlock & Mount")
+        self.mount_btn = QPushButton("Unlock Mount")
         self.mount_btn.setObjectName("primaryButton")
         self.mount_btn.clicked.connect(self.mount_selected)
         btn_row.addWidget(self.mount_btn)
@@ -233,7 +279,7 @@ class MainWindow(QMainWindow):
         self.progress.setFixedHeight(6)
         self.progress.hide()
         act_layout.addWidget(self.progress)
-        layout.addWidget(self.unlock_card)
+        bottom_layout.addWidget(self.unlock_card)
 
         # Activity card
         log_card = QFrame()
@@ -246,10 +292,16 @@ class MainWindow(QMainWindow):
         self.log_view = QTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(120)
+        self.log_view.setMinimumHeight(100)
         self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         log_layout.addWidget(self.log_view)
-        layout.addWidget(log_card, stretch=1)
+        bottom_layout.addWidget(log_card, stretch=1)
+
+        splitter.addWidget(bottom)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([320, 380])
+        layout.addWidget(splitter, stretch=1)
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
@@ -292,8 +344,18 @@ class MainWindow(QMainWindow):
 
     def refresh_disks(self) -> None:
         try:
-            self.entries = list_disk_entries(mock=self.mock)
-            self._log(f"Found {len(self.entries)} volume(s).")
+            listing = list_disks(mock=self.mock)
+            self.entries = listing.entries
+            bitlocker_n = sum(1 for e in self.entries if e.bitlocker)
+            self._log(f"Found {len(self.entries)} volume(s), {bitlocker_n} BitLocker.")
+            if listing.probe_denied:
+                shown = ", ".join(listing.probe_denied[:4])
+                more = "" if len(listing.probe_denied) <= 4 else "…"
+                self._log(
+                    "Could not read BitLocker signatures on "
+                    f"{len(listing.probe_denied)} volume(s) ({shown}{more}). "
+                    "Launch with sudo ./run.sh so /dev/rdisk* can be probed."
+                )
         except Exception as exc:
             self.entries = []
             self._log(f"Failed to list disks: {exc}")
@@ -303,11 +365,12 @@ class MainWindow(QMainWindow):
     def _rebuild_table(self) -> None:
         rows = self.entries
         if self.bitlocker_only.isChecked():
-            filtered = [e for e in rows if e.bitlocker]
-            if filtered or any(e.bitlocker for e in rows):
-                rows = filtered
+            rows = [e for e in rows if e.bitlocker]
         mounted_device = self.session.device if self.session else None
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         for entry in rows:
             r = self.table.rowCount()
             self.table.insertRow(r)
@@ -315,15 +378,25 @@ class MainWindow(QMainWindow):
                 "Mounted" if mounted_device and entry.device == mounted_device else entry.status
             )
             values = [entry.device, entry.size, entry.label, entry.fstype or "?", status]
+            sort_keys: list[object] = [
+                entry.device.lower(),
+                entry.size_bytes if entry.size_bytes is not None else -1,
+                entry.label.lower(),
+                (entry.fstype or "?").lower(),
+                status.lower(),
+            ]
             for c, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                item = _SortableItem(value)
+                item.setTextAlignment(align)
                 item.setData(Qt.ItemDataRole.UserRole, entry.device)
+                item.setData(Qt.ItemDataRole.UserRole + 1, sort_keys[c])
                 if c == 4:
                     if status == "Mounted":
                         item.setForeground(QBrush(QColor("#047857")))
                     else:
                         item.setForeground(QBrush(QColor("#b45309")))
                 self.table.setItem(r, c, item)
+        self.table.setSortingEnabled(sorting)
         self.table.setVisible(bool(rows))
         self.empty_label.setVisible(not bool(rows))
         self._on_selection_changed()
@@ -338,22 +411,45 @@ class MainWindow(QMainWindow):
                 return entry
         return None
 
+    def _can_mount_selection(self) -> bool:
+        entry = self._selected_entry()
+        busy = self._worker is not None and self._worker.isRunning()
+        return entry is not None and entry.bitlocker and self.session is None and not busy
+
     def _on_selection_changed(self) -> None:
-        has = self._selected_entry() is not None
+        entry = self._selected_entry()
         busy = self._worker is not None and self._worker.isRunning()
         mounted = self.session is not None
-        self.mount_btn.setEnabled(has and not busy and not mounted)
+        self.mount_btn.setEnabled(self._can_mount_selection())
         self.eject_btn.setEnabled(mounted and not busy)
         self.open_btn.setEnabled(mounted and not busy)
+        if mounted:
+            return
+        if entry is None:
+            self.helper_label.setText("Choose how you unlock this volume.")
+        elif not entry.bitlocker:
+            self.helper_label.setText(
+                "Selected volume is not BitLocker. Unlock Mount is only available "
+                "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
+            )
+        else:
+            self._on_method_changed()
 
     def _on_row_activated(self, *_args) -> None:
-        if self.session is None:
+        entry = self._selected_entry()
+        if self.session is None and entry is not None and entry.bitlocker:
             self.secret_edit.setFocus()
             self.secret_edit.selectAll()
 
     # --- unlock method ------------------------------------------------
     def _on_method_changed(self) -> None:
-        if self.method_bek.isChecked():
+        entry = self._selected_entry()
+        if entry is not None and not entry.bitlocker and self.session is None:
+            self.helper_label.setText(
+                "Selected volume is not BitLocker. Unlock Mount is only available "
+                "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
+            )
+        elif self.method_bek.isChecked():
             self.secret_label.setText("BEK file")
             self.helper_label.setText(
                 "Select a .bek key file from a USB recovery key. Path must be absolute."
@@ -424,6 +520,15 @@ class MainWindow(QMainWindow):
         entry = self._selected_entry()
         if entry is None:
             QMessageBox.information(self, "Select a volume", "Choose a volume from the list first.")
+            return
+        if not entry.bitlocker:
+            QMessageBox.information(
+                self,
+                "Not a BitLocker volume",
+                "Unlock Mount is only available for BitLocker volumes.\n"
+                "If this is your BitLocker disk, click Refresh after launching with "
+                "sudo so the signature can be read.",
+            )
             return
         if self.session is not None:
             QMessageBox.information(
@@ -554,9 +659,7 @@ class MainWindow(QMainWindow):
         else:
             self.progress.hide()
             self._worker = None
-        self.mount_btn.setEnabled(
-            False if busy else self._selected_entry() is not None and self.session is None
-        )
+        self.mount_btn.setEnabled(False if busy else self._can_mount_selection())
         self.eject_btn.setEnabled(False if busy else self.session is not None)
         self.open_btn.setEnabled(False if busy else self.session is not None)
         self.table.setEnabled(not busy)

@@ -26,6 +26,7 @@ class DiskEntry:
     removable: bool = False
     bitlocker: bool = False
     mountpoint: str = ""
+    size_bytes: int | None = None
 
     @property
     def summary(self) -> str:

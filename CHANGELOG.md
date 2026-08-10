@@ -1,3 +1,15 @@
+0.2.1 — BitLocker detection & UI fixes
+
+- Detect BitLocker via on-disk `-FVE-FS-` / To Go signatures (macOS whole disks + Microsoft Basic Data partitions, Linux unknown fstype)
+- Prefer `/dev/rdisk*` reads on macOS; log when signature probes need sudo
+- Pass user passwords via `DISLOCKER_PASSWORD`; wait for FUSE `dislocker-file`; stage under `~/Library/Caches` (no spaces)
+- Make error dialogs/menus readable on dark macOS (light palette + explicit QMessageBox styles)
+- Make “BitLocker only” filter always apply (no fallback to all disks)
+- Restrict Unlock Mount to BitLocker volumes
+- Brand header with app logo/name; sortable volume columns
+- Fix clipped button/input text, invisible radio indicators, and misaligned table columns
+- Add vertical splitter so the volumes list can be resized
+
 0.2.0 — Security hardening & UX refresh
 
 - Confine session mount paths before privileged unmount (blocks arbitrary umount)
