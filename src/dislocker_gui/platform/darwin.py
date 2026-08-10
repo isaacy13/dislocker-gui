@@ -18,7 +18,11 @@ from dislocker_gui.platform.dislocker_cmd import (
     build_dislocker_argv,
 )
 from dislocker_gui.util import paths
-from dislocker_gui.util.bitlocker import looks_like_non_bitlocker, probe_bitlocker_device
+from dislocker_gui.util.bitlocker import (
+    ProbeStatus,
+    looks_like_non_bitlocker,
+    probe_bitlocker_device_result,
+)
 from dislocker_gui.util.proc import run
 
 
@@ -30,9 +34,15 @@ def _friendly_dislocker_error(stderr: str, code: int) -> str:
     return text or f"dislocker failed (exit {code})"
 
 
-def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
-    """Parse diskutil list -plist structure into DiskEntry rows."""
+def parse_diskutil_plist(data: dict, *, probe: bool = True) -> tuple[list[DiskEntry], list[str]]:
+    """
+    Parse diskutil list -plist structure into DiskEntry rows.
+
+    Returns ``(entries, permission_denied_devices)`` where the second list holds
+    devices that looked like BitLocker candidates but could not be read.
+    """
     entries: list[DiskEntry] = []
+    denied: list[str] = []
     for disk in data.get("AllDisksAndPartitions", []) or []:
         disk_id = disk.get("DeviceIdentifier")
         partitions = disk.get("Partitions") or []
@@ -43,9 +53,13 @@ def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
             bitlocker = False
             fstype = ""
             label = "disk"
-            # BitLocker volumes often appear with no readable partition table.
+            size_bytes = _size_bytes(disk.get("Size"))
             if probe and not partitions:
-                bitlocker = probe_bitlocker_device(device)
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
             if bitlocker:
                 fstype = "BitLocker"
                 label = "BitLocker"
@@ -57,6 +71,7 @@ def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
                     fstype=fstype,
                     removable=False,
                     bitlocker=bitlocker,
+                    size_bytes=size_bytes,
                 )
             )
         for part in partitions:
@@ -69,7 +84,11 @@ def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
             device = f"/dev/{part_id}"
             bitlocker = "bitlocker" in content_l or "fve" in content_l
             if not bitlocker and probe and not looks_like_non_bitlocker(content):
-                bitlocker = probe_bitlocker_device(device)
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
             fstype = content
             label = str(name)
             if bitlocker:
@@ -85,14 +104,18 @@ def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
                     removable=False,
                     bitlocker=bitlocker,
                     mountpoint="",
+                    size_bytes=_size_bytes(part.get("Size")),
                 )
             )
     entries.sort(key=lambda e: (not e.bitlocker, e.device))
-    return entries
+    return entries, denied
 
 
 class DarwinDiskProvider:
     """Enumerate disks via diskutil list -plist."""
+
+    def __init__(self) -> None:
+        self.last_probe_denied: list[str] = []
 
     def list_disks(self) -> list[DiskEntry]:
         proc = subprocess.run(
@@ -105,7 +128,9 @@ class DarwinDiskProvider:
             err = proc.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(err or "diskutil list failed")
         data = plistlib.loads(proc.stdout)
-        return parse_diskutil_plist(data)
+        entries, denied = parse_diskutil_plist(data)
+        self.last_probe_denied = denied
+        return entries
 
 
 class DarwinMountBackend:
@@ -330,6 +355,13 @@ def _mount_fs(
     res = run(argv, timeout=60)
     if not res.ok:
         raise RunnerError(res.stderr.strip() or f"{helper} failed")
+
+
+def _size_bytes(num_bytes: object) -> int | None:
+    try:
+        return int(float(num_bytes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _fmt_size(num_bytes: object) -> str:

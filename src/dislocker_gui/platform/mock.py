@@ -22,6 +22,7 @@ class MockDiskProvider:
                 fstype="BitLocker",
                 removable=True,
                 bitlocker=True,
+                size_bytes=16_000_000_000,
             ),
             DiskEntry(
                 device="/dev/sdc1",
@@ -30,6 +31,7 @@ class MockDiskProvider:
                 fstype="BitLocker",
                 removable=False,
                 bitlocker=True,
+                size_bytes=500_100_000_000,
             ),
             DiskEntry(
                 device="/dev/sda1",
@@ -38,6 +40,7 @@ class MockDiskProvider:
                 fstype="vfat",
                 removable=False,
                 bitlocker=False,
+                size_bytes=512_000_000,
             ),
         ]
 

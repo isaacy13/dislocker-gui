@@ -17,12 +17,15 @@ from dislocker_gui.platform.dislocker_cmd import (
     build_dislocker_argv,
 )
 from dislocker_gui.util import paths
-from dislocker_gui.util.bitlocker import probe_bitlocker_device
+from dislocker_gui.util.bitlocker import ProbeStatus, probe_bitlocker_device_result
 from dislocker_gui.util.proc import run
 
 
 class LinuxDiskProvider:
     """Enumerate block devices via lsblk JSON."""
+
+    def __init__(self) -> None:
+        self.last_probe_denied: list[str] = []
 
     def list_disks(self) -> list[DiskEntry]:
         """Return partitions (and disks) from lsblk."""
@@ -37,13 +40,15 @@ class LinuxDiskProvider:
         except json.JSONDecodeError as exc:
             raise RuntimeError("lsblk returned invalid JSON") from exc
         entries: list[DiskEntry] = []
+        denied: list[str] = []
         for node in data.get("blockdevices", []) or []:
-            self._walk(node, entries)
+            self._walk(node, entries, denied)
+        self.last_probe_denied = denied
         # Prefer BitLocker / removable partitions first.
         entries.sort(key=lambda e: (not e.bitlocker, not e.removable, e.device))
         return entries
 
-    def _walk(self, node: dict, out: list[DiskEntry]) -> None:
+    def _walk(self, node: dict, out: list[DiskEntry], denied: list[str]) -> None:
         device = node.get("path") or f"/dev/{node.get('name', '')}"
         typ = (node.get("type") or "").lower()
         if typ in {"part", "disk", "crypt", "loop"}:
@@ -54,9 +59,12 @@ class LinuxDiskProvider:
             # When blkid/lsblk omit a type (common for some BitLocker volumes),
             # probe the first sector. Skip mounted nodes and known types.
             if not bitlocker and not mountpoint and typ in {"part", "disk"} and not fstype:
-                bitlocker = probe_bitlocker_device(device)
-                if bitlocker:
+                result = probe_bitlocker_device_result(device)
+                if result.is_bitlocker:
+                    bitlocker = True
                     fstype = "BitLocker"
+                elif result.status is ProbeStatus.PERMISSION_DENIED:
+                    denied.append(device)
             out.append(
                 DiskEntry(
                     device=device,
@@ -66,10 +74,11 @@ class LinuxDiskProvider:
                     removable=bool(node.get("rm")),
                     bitlocker=bitlocker,
                     mountpoint=mountpoint,
+                    size_bytes=_size_bytes(node.get("size")),
                 )
             )
         for child in node.get("children") or []:
-            self._walk(child, out)
+            self._walk(child, out, denied)
 
 
 class LinuxMountBackend:
@@ -227,6 +236,13 @@ def _cleanup_staging(session: MountSession) -> None:
                 shutil.rmtree(parent, ignore_errors=True)
         except OSError:
             pass
+
+
+def _size_bytes(num_bytes: object) -> int | None:
+    try:
+        return int(float(num_bytes))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _fmt_size(num_bytes: object) -> str:

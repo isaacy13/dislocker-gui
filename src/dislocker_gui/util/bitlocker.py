@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import Enum
+
 # Matches dislocker (include/dislocker/common.h).
 _FVE_SIGNATURE = b"-FVE-FS-"
 _TO_GO_SIGNATURE = b"MSWIN4.1"
@@ -85,6 +88,37 @@ _NON_BITLOCKER_HINTS = frozenset(
     }
 )
 
+# diskutil Content values that often wrap BitLocker on macOS.
+_BITLOCKER_CANDIDATE_CONTENTS = frozenset(
+    {
+        "microsoft_basic_data",
+        "windows_basic_data",
+        "basic_data",
+        "microsoft_data",
+    }
+)
+
+
+class ProbeStatus(str, Enum):
+    """Outcome of a BitLocker signature probe."""
+
+    BITLOCKER = "bitlocker"
+    NOT_BITLOCKER = "not_bitlocker"
+    PERMISSION_DENIED = "permission_denied"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    """Detailed probe result for logging / UI hints."""
+
+    status: ProbeStatus
+    path_tried: str = ""
+
+    @property
+    def is_bitlocker(self) -> bool:
+        return self.status is ProbeStatus.BITLOCKER
+
 
 def looks_like_non_bitlocker(fstype_or_content: str) -> bool:
     """Return True when a reported type clearly rules out BitLocker."""
@@ -98,29 +132,84 @@ def looks_like_non_bitlocker(fstype_or_content: str) -> bool:
     return text.startswith("apple_")
 
 
-def header_is_bitlocker(header: bytes) -> bool:
-    """True when a 512-byte volume header matches BitLocker signatures."""
-    if len(header) < 512:
-        return False
-    signature = header[3:11]
-    if signature == _FVE_SIGNATURE:
+def looks_like_bitlocker_candidate(fstype_or_content: str) -> bool:
+    """True for Content/FS labels that commonly hide BitLocker on macOS."""
+    text = (fstype_or_content or "").strip().lower().replace(" ", "_")
+    if not text:
         return True
-    if signature == _TO_GO_SIGNATURE:
+    if "bitlocker" in text or "fve" in text:
+        return True
+    return text in _BITLOCKER_CANDIDATE_CONTENTS
+
+
+def header_is_bitlocker(header: bytes) -> bool:
+    """True when volume header bytes match BitLocker signatures."""
+    if len(header) < 11:
+        return False
+    # Classic BitLocker OEM ID at offset 3.
+    if len(header) >= 11 and header[3:11] == _FVE_SIGNATURE:
+        return True
+    # Signature can sit slightly off the first sector on some images / alignments.
+    if _FVE_SIGNATURE in header[:4096]:
+        return True
+    if len(header) >= 11 and header[3:11] == _TO_GO_SIGNATURE:
         # BitLocker To Go shares the FAT OEM name; require a metadata GUID.
         return _INFO_OFFSET_GUID in header or _EOW_INFO_OFFSET_GUID in header
-    return False
+    # Metadata GUID alone is strong evidence when present in the boot area.
+    return _INFO_OFFSET_GUID in header[:4096] or _EOW_INFO_OFFSET_GUID in header[:4096]
+
+
+def _candidate_device_paths(device: str) -> list[str]:
+    """Prefer raw rdisk nodes on macOS — they are more reliably readable."""
+    paths: list[str] = []
+    if device.startswith("/dev/disk"):
+        paths.append("/dev/r" + device[len("/dev/") :])
+    paths.append(device)
+    # Preserve order, drop duplicates.
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            ordered.append(path)
+    return ordered
+
+
+def probe_bitlocker_device_result(device: str) -> ProbeResult:
+    """
+    Read the start of ``device`` and classify BitLocker signatures.
+
+    Tries ``/dev/rdisk*`` before ``/dev/disk*`` on macOS. Returns a structured
+    result so callers can warn when elevation is required.
+    """
+    saw_permission = False
+    saw_other_error = False
+    last_path = device
+    for path in _candidate_device_paths(device):
+        last_path = path
+        try:
+            with open(path, "rb", buffering=0) as fh:
+                # 4 KiB covers 512- and 4096-byte sector devices.
+                header = fh.read(4096)
+        except PermissionError:
+            saw_permission = True
+            continue
+        except OSError:
+            saw_other_error = True
+            continue
+        if len(header) < 512:
+            saw_other_error = True
+            continue
+        if header_is_bitlocker(header):
+            return ProbeResult(ProbeStatus.BITLOCKER, path_tried=path)
+        return ProbeResult(ProbeStatus.NOT_BITLOCKER, path_tried=path)
+    if saw_permission:
+        return ProbeResult(ProbeStatus.PERMISSION_DENIED, path_tried=last_path)
+    if saw_other_error:
+        return ProbeResult(ProbeStatus.UNAVAILABLE, path_tried=last_path)
+    return ProbeResult(ProbeStatus.UNAVAILABLE, path_tried=last_path)
 
 
 def probe_bitlocker_device(device: str) -> bool:
-    """
-    Read the first sector of ``device`` and check for BitLocker signatures.
-
-    Returns False on permission errors, busy devices, or I/O failures so callers
-    can keep listing disks when not running elevated.
-    """
-    try:
-        with open(device, "rb", buffering=0) as fh:
-            header = fh.read(512)
-    except OSError:
-        return False
-    return header_is_bitlocker(header)
+    """Convenience boolean wrapper around :func:`probe_bitlocker_device_result`."""
+    return probe_bitlocker_device_result(device).is_bitlocker

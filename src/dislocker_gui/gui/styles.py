@@ -14,6 +14,14 @@ QLabel#titleLabel {
     font-weight: 700;
     color: #0f172a;
 }
+QLabel#brandLabel {
+    font-size: 22px;
+    font-weight: 700;
+    color: #0f172a;
+}
+QLabel#brandLogo {
+    background: transparent;
+}
 QLabel#subtitleLabel {
     font-size: 12px;
     color: #64748b;

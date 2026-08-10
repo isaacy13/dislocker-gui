@@ -1,8 +1,10 @@
 0.2.1 — BitLocker detection & UI fixes
 
-- Detect BitLocker via on-disk `-FVE-FS-` / To Go signatures (macOS whole disks, Linux unknown fstype)
+- Detect BitLocker via on-disk `-FVE-FS-` / To Go signatures (macOS whole disks + Microsoft Basic Data partitions, Linux unknown fstype)
+- Prefer `/dev/rdisk*` reads on macOS; log when signature probes need sudo
 - Make “BitLocker only” filter always apply (no fallback to all disks)
-- Restrict Unlock & Mount to BitLocker volumes
+- Restrict Unlock Mount to BitLocker volumes
+- Brand header with app logo/name; sortable volume columns
 - Fix clipped button/input text, invisible radio indicators, and misaligned table columns
 - Add vertical splitter so the volumes list can be resized
 

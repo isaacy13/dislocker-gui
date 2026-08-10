@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("dislocker-gui")
+    app.setOrganizationName("dislocker-gui")
+    from dislocker_gui.gui.branding import make_app_icon
+
+    app.setWindowIcon(make_app_icon())
     # Fusion applies stylesheets consistently (avoids clipped text / invisible
     # radio indicators on macOS native style).
     fusion = QStyleFactory.create("Fusion")

@@ -32,13 +32,28 @@ from PySide6.QtWidgets import (
 
 from dislocker_gui import __version__
 from dislocker_gui.deps import discover_deps
-from dislocker_gui.disks import list_disk_entries
+from dislocker_gui.disks import list_disks
+from dislocker_gui.gui.branding import brand_font, make_app_icon
 from dislocker_gui.gui.styles import APP_STYLE
 from dislocker_gui.gui.workers import MountWorker, UnmountWorker
 from dislocker_gui.models import DepsStatus, DiskEntry, MountRequest, MountSession, UnlockMethod
 from dislocker_gui.runner import open_folder, reconcile_session
 from dislocker_gui.session import load_session
 from dislocker_gui.util.paths import session_path
+
+
+class _SortableItem(QTableWidgetItem):
+    """Table item that sorts by UserRole+1 when present, else by display text."""
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:  # type: ignore[override]
+        left = self.data(Qt.ItemDataRole.UserRole + 1)
+        right = other.data(Qt.ItemDataRole.UserRole + 1)
+        if left is not None and right is not None:
+            try:
+                return left < right
+            except TypeError:
+                return str(left) < str(right)
+        return self.text().lower() < other.text().lower()
 
 
 class MainWindow(QMainWindow):
@@ -57,6 +72,7 @@ class MainWindow(QMainWindow):
         if mock:
             title += " [mock]"
         self.setWindowTitle(title)
+        self.setWindowIcon(make_app_icon())
         self.setMinimumSize(860, 700)
         self.setStyleSheet(APP_STYLE)
 
@@ -66,17 +82,25 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(12)
 
-        # Header
-        header = QVBoxLayout()
-        title_lbl = QLabel("BitLocker unlock")
-        title_lbl.setObjectName("titleLabel")
-        subtitle = QLabel(
-            "Select a volume, unlock it with your password or recovery key, then Safely Eject when done."
-        )
-        subtitle.setObjectName("subtitleLabel")
-        subtitle.setWordWrap(True)
-        header.addWidget(title_lbl)
-        header.addWidget(subtitle)
+        # Brand header
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        logo = QLabel()
+        logo.setObjectName("brandLogo")
+        logo.setPixmap(make_app_icon().pixmap(44, 44))
+        logo.setFixedSize(44, 44)
+        header.addWidget(logo, alignment=Qt.AlignmentFlag.AlignTop)
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(2)
+        brand = QLabel("dislocker-gui")
+        brand.setObjectName("brandLabel")
+        brand.setFont(brand_font(22))
+        tagline = QLabel("BitLocker unlock for Linux and macOS")
+        tagline.setObjectName("subtitleLabel")
+        tagline.setWordWrap(True)
+        brand_col.addWidget(brand)
+        brand_col.addWidget(tagline)
+        header.addLayout(brand_col, stretch=1)
         layout.addLayout(header)
 
         # Deps banner
@@ -120,9 +144,12 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setSortingEnabled(True)
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setStretchLastSection(False)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Device
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Size
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Label
@@ -239,7 +266,7 @@ class MainWindow(QMainWindow):
         act_layout.addLayout(opts)
 
         btn_row = QHBoxLayout()
-        self.mount_btn = QPushButton("Unlock & Mount")
+        self.mount_btn = QPushButton("Unlock Mount")
         self.mount_btn.setObjectName("primaryButton")
         self.mount_btn.clicked.connect(self.mount_selected)
         btn_row.addWidget(self.mount_btn)
@@ -317,8 +344,18 @@ class MainWindow(QMainWindow):
 
     def refresh_disks(self) -> None:
         try:
-            self.entries = list_disk_entries(mock=self.mock)
-            self._log(f"Found {len(self.entries)} volume(s).")
+            listing = list_disks(mock=self.mock)
+            self.entries = listing.entries
+            bitlocker_n = sum(1 for e in self.entries if e.bitlocker)
+            self._log(f"Found {len(self.entries)} volume(s), {bitlocker_n} BitLocker.")
+            if listing.probe_denied:
+                shown = ", ".join(listing.probe_denied[:4])
+                more = "" if len(listing.probe_denied) <= 4 else "…"
+                self._log(
+                    "Could not read BitLocker signatures on "
+                    f"{len(listing.probe_denied)} volume(s) ({shown}{more}). "
+                    "Launch with sudo ./run.sh so /dev/rdisk* can be probed."
+                )
         except Exception as exc:
             self.entries = []
             self._log(f"Failed to list disks: {exc}")
@@ -330,6 +367,8 @@ class MainWindow(QMainWindow):
         if self.bitlocker_only.isChecked():
             rows = [e for e in rows if e.bitlocker]
         mounted_device = self.session.device if self.session else None
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         for entry in rows:
@@ -339,16 +378,25 @@ class MainWindow(QMainWindow):
                 "Mounted" if mounted_device and entry.device == mounted_device else entry.status
             )
             values = [entry.device, entry.size, entry.label, entry.fstype or "?", status]
+            sort_keys: list[object] = [
+                entry.device.lower(),
+                entry.size_bytes if entry.size_bytes is not None else -1,
+                entry.label.lower(),
+                (entry.fstype or "?").lower(),
+                status.lower(),
+            ]
             for c, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                item = _SortableItem(value)
                 item.setTextAlignment(align)
                 item.setData(Qt.ItemDataRole.UserRole, entry.device)
+                item.setData(Qt.ItemDataRole.UserRole + 1, sort_keys[c])
                 if c == 4:
                     if status == "Mounted":
                         item.setForeground(QBrush(QColor("#047857")))
                     else:
                         item.setForeground(QBrush(QColor("#b45309")))
                 self.table.setItem(r, c, item)
+        self.table.setSortingEnabled(sorting)
         self.table.setVisible(bool(rows))
         self.empty_label.setVisible(not bool(rows))
         self._on_selection_changed()
@@ -381,7 +429,7 @@ class MainWindow(QMainWindow):
             self.helper_label.setText("Choose how you unlock this volume.")
         elif not entry.bitlocker:
             self.helper_label.setText(
-                "Selected volume is not BitLocker. Unlock & Mount is only available "
+                "Selected volume is not BitLocker. Unlock Mount is only available "
                 "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
             )
         else:
@@ -398,7 +446,7 @@ class MainWindow(QMainWindow):
         entry = self._selected_entry()
         if entry is not None and not entry.bitlocker and self.session is None:
             self.helper_label.setText(
-                "Selected volume is not BitLocker. Unlock & Mount is only available "
+                "Selected volume is not BitLocker. Unlock Mount is only available "
                 "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
             )
         elif self.method_bek.isChecked():
@@ -477,7 +525,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Not a BitLocker volume",
-                "Unlock & Mount is only available for BitLocker volumes.\n"
+                "Unlock Mount is only available for BitLocker volumes.\n"
                 "If this is your BitLocker disk, click Refresh after launching with "
                 "sudo so the signature can be read.",
             )

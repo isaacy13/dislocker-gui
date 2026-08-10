@@ -71,7 +71,7 @@ chmod +x run.sh
 1. Launch `dislocker-gui` (or `./run.sh`).
 2. Confirm the dependency banner is green (or address the listed missing tools).
 3. Select a BitLocker volume → choose unlock method → enter credential.
-4. Click **Unlock & Mount**.
+4. Click **Unlock Mount**.
 5. Browse files; when finished click **Safely Eject**.
 
 Always use **Safely Eject** in this app. Ejecting only from a file manager can leave the FUSE layer mounted and risks data loss.

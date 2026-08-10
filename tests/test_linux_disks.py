@@ -49,9 +49,22 @@ def test_lsblk_probes_unknown_fstype(monkeypatch) -> None:
         return CR(argv=tuple(argv), returncode=0, stdout=payload, stderr="")
 
     monkeypatch.setattr(linux_mod, "run", fake_run)
-    monkeypatch.setattr(linux_mod, "probe_bitlocker_device", lambda device: device == "/dev/sdc")
-    entries = linux_mod.LinuxDiskProvider().list_disks()
+
+    from dislocker_gui.util.bitlocker import ProbeResult, ProbeStatus
+
+    monkeypatch.setattr(
+        linux_mod,
+        "probe_bitlocker_device_result",
+        lambda device: (
+            ProbeResult(ProbeStatus.BITLOCKER, path_tried=device)
+            if device == "/dev/sdc"
+            else ProbeResult(ProbeStatus.NOT_BITLOCKER, path_tried=device)
+        ),
+    )
+    provider = linux_mod.LinuxDiskProvider()
+    entries = provider.list_disks()
     assert len(entries) == 1
     assert entries[0].bitlocker
     assert entries[0].fstype == "BitLocker"
     assert entries[0].label == "BitLocker"
+    assert entries[0].size_bytes == 1800000000000
