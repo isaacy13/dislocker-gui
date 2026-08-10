@@ -17,6 +17,7 @@ from dislocker_gui.platform.dislocker_cmd import (
     build_dislocker_argv,
 )
 from dislocker_gui.util import paths
+from dislocker_gui.util.bitlocker import probe_bitlocker_device
 from dislocker_gui.util.proc import run
 
 
@@ -47,16 +48,24 @@ class LinuxDiskProvider:
         typ = (node.get("type") or "").lower()
         if typ in {"part", "disk", "crypt", "loop"}:
             fstype = node.get("fstype") or ""
+            mountpoint = node.get("mountpoint") or ""
             size = _fmt_size(node.get("size"))
+            bitlocker = fstype.lower() == "bitlocker"
+            # When blkid/lsblk omit a type (common for some BitLocker volumes),
+            # probe the first sector. Skip mounted nodes and known types.
+            if not bitlocker and not mountpoint and typ in {"part", "disk"} and not fstype:
+                bitlocker = probe_bitlocker_device(device)
+                if bitlocker:
+                    fstype = "BitLocker"
             out.append(
                 DiskEntry(
                     device=device,
                     size=size,
-                    label=node.get("label") or "",
-                    fstype=fstype,
+                    label=node.get("label") or ("BitLocker" if bitlocker else ""),
+                    fstype=fstype or ("BitLocker" if bitlocker else ""),
                     removable=bool(node.get("rm")),
-                    bitlocker=fstype.lower() == "bitlocker",
-                    mountpoint=node.get("mountpoint") or "",
+                    bitlocker=bitlocker,
+                    mountpoint=mountpoint,
                 )
             )
         for child in node.get("children") or []:

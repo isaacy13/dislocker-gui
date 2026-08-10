@@ -25,3 +25,33 @@ def test_lsblk_parse(monkeypatch) -> None:
     assert len(bitlocker) == 2
     # BitLocker / removable sorted first
     assert entries[0].bitlocker
+
+
+def test_lsblk_probes_unknown_fstype(monkeypatch) -> None:
+    payload = """
+    {
+      "blockdevices": [
+        {
+          "name": "sdc",
+          "path": "/dev/sdc",
+          "size": "1800000000000",
+          "type": "disk",
+          "fstype": null,
+          "label": null,
+          "mountpoint": null,
+          "rm": true
+        }
+      ]
+    }
+    """
+
+    def fake_run(argv, **kwargs):
+        return CR(argv=tuple(argv), returncode=0, stdout=payload, stderr="")
+
+    monkeypatch.setattr(linux_mod, "run", fake_run)
+    monkeypatch.setattr(linux_mod, "probe_bitlocker_device", lambda device: device == "/dev/sdc")
+    entries = linux_mod.LinuxDiskProvider().list_disks()
+    assert len(entries) == 1
+    assert entries[0].bitlocker
+    assert entries[0].fstype == "BitLocker"
+    assert entries[0].label == "BitLocker"

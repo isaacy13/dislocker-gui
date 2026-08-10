@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
+    QSplitter,
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
@@ -117,13 +118,21 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setMinimumHeight(160)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Device
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Size
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Label
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Type
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)  # Status
+        self.table.setMinimumHeight(120)
+        self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.cellDoubleClicked.connect(self._on_row_activated)
-        vol_layout.addWidget(self.table)
+        vol_layout.addWidget(self.table, stretch=1)
 
         self.empty_label = QLabel(
             "No volumes to show.\nPlug in a BitLocker drive and click Refresh, "
@@ -132,8 +141,18 @@ class MainWindow(QMainWindow):
         self.empty_label.setObjectName("emptyState")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.hide()
-        vol_layout.addWidget(self.empty_label)
-        layout.addWidget(vol_card, stretch=2)
+        vol_layout.addWidget(self.empty_label, stretch=1)
+
+        # Splitter so the volumes list can be resized vs unlock/activity below.
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+        splitter.addWidget(vol_card)
+
+        bottom = QWidget()
+        bottom_layout = QVBoxLayout(bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(12)
 
         # Mounted status card (visible when mounted)
         self.mounted_card = QFrame()
@@ -162,7 +181,7 @@ class MainWindow(QMainWindow):
         mounted_btns.addStretch(1)
         mounted_layout.addLayout(mounted_btns)
         self.mounted_card.hide()
-        layout.addWidget(self.mounted_card)
+        bottom_layout.addWidget(self.mounted_card)
 
         # Unlock card (hidden while mounted)
         self.unlock_card = QFrame()
@@ -233,7 +252,7 @@ class MainWindow(QMainWindow):
         self.progress.setFixedHeight(6)
         self.progress.hide()
         act_layout.addWidget(self.progress)
-        layout.addWidget(self.unlock_card)
+        bottom_layout.addWidget(self.unlock_card)
 
         # Activity card
         log_card = QFrame()
@@ -246,10 +265,16 @@ class MainWindow(QMainWindow):
         self.log_view = QTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(120)
+        self.log_view.setMinimumHeight(100)
         self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         log_layout.addWidget(self.log_view)
-        layout.addWidget(log_card, stretch=1)
+        bottom_layout.addWidget(log_card, stretch=1)
+
+        splitter.addWidget(bottom)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([320, 380])
+        layout.addWidget(splitter, stretch=1)
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
@@ -303,11 +328,10 @@ class MainWindow(QMainWindow):
     def _rebuild_table(self) -> None:
         rows = self.entries
         if self.bitlocker_only.isChecked():
-            filtered = [e for e in rows if e.bitlocker]
-            if filtered or any(e.bitlocker for e in rows):
-                rows = filtered
+            rows = [e for e in rows if e.bitlocker]
         mounted_device = self.session.device if self.session else None
         self.table.setRowCount(0)
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         for entry in rows:
             r = self.table.rowCount()
             self.table.insertRow(r)
@@ -317,6 +341,7 @@ class MainWindow(QMainWindow):
             values = [entry.device, entry.size, entry.label, entry.fstype or "?", status]
             for c, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                item.setTextAlignment(align)
                 item.setData(Qt.ItemDataRole.UserRole, entry.device)
                 if c == 4:
                     if status == "Mounted":
@@ -338,22 +363,45 @@ class MainWindow(QMainWindow):
                 return entry
         return None
 
+    def _can_mount_selection(self) -> bool:
+        entry = self._selected_entry()
+        busy = self._worker is not None and self._worker.isRunning()
+        return entry is not None and entry.bitlocker and self.session is None and not busy
+
     def _on_selection_changed(self) -> None:
-        has = self._selected_entry() is not None
+        entry = self._selected_entry()
         busy = self._worker is not None and self._worker.isRunning()
         mounted = self.session is not None
-        self.mount_btn.setEnabled(has and not busy and not mounted)
+        self.mount_btn.setEnabled(self._can_mount_selection())
         self.eject_btn.setEnabled(mounted and not busy)
         self.open_btn.setEnabled(mounted and not busy)
+        if mounted:
+            return
+        if entry is None:
+            self.helper_label.setText("Choose how you unlock this volume.")
+        elif not entry.bitlocker:
+            self.helper_label.setText(
+                "Selected volume is not BitLocker. Unlock & Mount is only available "
+                "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
+            )
+        else:
+            self._on_method_changed()
 
     def _on_row_activated(self, *_args) -> None:
-        if self.session is None:
+        entry = self._selected_entry()
+        if self.session is None and entry is not None and entry.bitlocker:
             self.secret_edit.setFocus()
             self.secret_edit.selectAll()
 
     # --- unlock method ------------------------------------------------
     def _on_method_changed(self) -> None:
-        if self.method_bek.isChecked():
+        entry = self._selected_entry()
+        if entry is not None and not entry.bitlocker and self.session is None:
+            self.helper_label.setText(
+                "Selected volume is not BitLocker. Unlock & Mount is only available "
+                "for BitLocker volumes — uncheck “BitLocker only” only to inspect others."
+            )
+        elif self.method_bek.isChecked():
             self.secret_label.setText("BEK file")
             self.helper_label.setText(
                 "Select a .bek key file from a USB recovery key. Path must be absolute."
@@ -424,6 +472,15 @@ class MainWindow(QMainWindow):
         entry = self._selected_entry()
         if entry is None:
             QMessageBox.information(self, "Select a volume", "Choose a volume from the list first.")
+            return
+        if not entry.bitlocker:
+            QMessageBox.information(
+                self,
+                "Not a BitLocker volume",
+                "Unlock & Mount is only available for BitLocker volumes.\n"
+                "If this is your BitLocker disk, click Refresh after launching with "
+                "sudo so the signature can be read.",
+            )
             return
         if self.session is not None:
             QMessageBox.information(
@@ -554,9 +611,7 @@ class MainWindow(QMainWindow):
         else:
             self.progress.hide()
             self._worker = None
-        self.mount_btn.setEnabled(
-            False if busy else self._selected_entry() is not None and self.session is None
-        )
+        self.mount_btn.setEnabled(False if busy else self._can_mount_selection())
         self.eject_btn.setEnabled(False if busy else self.session is not None)
         self.open_btn.setEnabled(False if busy else self.session is not None)
         self.table.setEnabled(not busy)

@@ -1,3 +1,11 @@
+0.2.1 — BitLocker detection & UI fixes
+
+- Detect BitLocker via on-disk `-FVE-FS-` / To Go signatures (macOS whole disks, Linux unknown fstype)
+- Make “BitLocker only” filter always apply (no fallback to all disks)
+- Restrict Unlock & Mount to BitLocker volumes
+- Fix clipped button/input text, invisible radio indicators, and misaligned table columns
+- Add vertical splitter so the volumes list can be resized
+
 0.2.0 — Security hardening & UX refresh
 
 - Confine session mount paths before privileged unmount (blocks arbitrary umount)

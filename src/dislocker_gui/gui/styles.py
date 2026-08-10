@@ -6,7 +6,7 @@ QMainWindow {
 }
 QWidget {
     font-size: 13px;
-    font-family: "Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue", sans-serif;
+    font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", sans-serif;
     color: #0f172a;
 }
 QLabel#titleLabel {
@@ -39,20 +39,26 @@ QTableWidget {
     gridline-color: #f1f5f9;
     selection-background-color: #dbeafe;
     selection-color: #0f172a;
+    outline: none;
+}
+QTableWidget::item {
+    padding: 6px 8px;
 }
 QHeaderView::section {
     background: #f8fafc;
     color: #475569;
-    padding: 8px;
+    padding: 6px 8px;
     border: none;
     border-bottom: 1px solid #e2e8f0;
     font-weight: 600;
+    text-align: left;
 }
 QLineEdit, QTextEdit {
     background: #ffffff;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
-    padding: 8px 10px;
+    padding: 6px 10px;
+    min-height: 22px;
     selection-background-color: #bfdbfe;
 }
 QLineEdit:focus, QTextEdit:focus {
@@ -60,12 +66,43 @@ QLineEdit:focus, QTextEdit:focus {
 }
 QCheckBox, QRadioButton {
     spacing: 8px;
+    color: #0f172a;
+}
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 9px;
+    border: 2px solid #64748b;
+    background: #ffffff;
+}
+QRadioButton::indicator:hover {
+    border-color: #2563eb;
+}
+QRadioButton::indicator:checked {
+    border: 5px solid #2563eb;
+    background: #ffffff;
+}
+QRadioButton::indicator:unchecked {
+    border: 2px solid #64748b;
+    background: #ffffff;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 2px solid #64748b;
+    background: #ffffff;
+}
+QCheckBox::indicator:checked {
+    border: 2px solid #2563eb;
+    background: #2563eb;
 }
 QPushButton {
     background: #ffffff;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
-    padding: 8px 14px;
+    padding: 6px 14px;
+    min-height: 22px;
     font-weight: 600;
 }
 QPushButton:hover {
@@ -81,7 +118,8 @@ QPushButton#primaryButton {
     color: white;
     border: none;
     border-radius: 8px;
-    padding: 10px 18px;
+    padding: 8px 18px;
+    min-height: 26px;
     font-weight: 700;
 }
 QPushButton#primaryButton:hover {
@@ -96,7 +134,8 @@ QPushButton#dangerButton {
     color: white;
     border: none;
     border-radius: 8px;
-    padding: 10px 18px;
+    padding: 8px 18px;
+    min-height: 26px;
     font-weight: 700;
 }
 QPushButton#dangerButton:hover {
@@ -109,6 +148,17 @@ QPushButton#dangerButton:disabled {
 QPushButton#ghostButton {
     background: transparent;
     border: 1px solid #cbd5e1;
+}
+QSplitter::handle {
+    background: #e2e8f0;
+    margin: 2px 40%;
+    border-radius: 2px;
+}
+QSplitter::handle:vertical {
+    height: 6px;
+}
+QSplitter::handle:hover {
+    background: #94a3b8;
 }
 QFrame#mountedCard {
     background: #ecfdf5;

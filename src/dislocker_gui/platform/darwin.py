@@ -18,6 +18,7 @@ from dislocker_gui.platform.dislocker_cmd import (
     build_dislocker_argv,
 )
 from dislocker_gui.util import paths
+from dislocker_gui.util.bitlocker import looks_like_non_bitlocker, probe_bitlocker_device
 from dislocker_gui.util.proc import run
 
 
@@ -29,39 +30,64 @@ def _friendly_dislocker_error(stderr: str, code: int) -> str:
     return text or f"dislocker failed (exit {code})"
 
 
-def parse_diskutil_plist(data: dict) -> list[DiskEntry]:
+def parse_diskutil_plist(data: dict, *, probe: bool = True) -> list[DiskEntry]:
     """Parse diskutil list -plist structure into DiskEntry rows."""
     entries: list[DiskEntry] = []
     for disk in data.get("AllDisksAndPartitions", []) or []:
         disk_id = disk.get("DeviceIdentifier")
+        partitions = disk.get("Partitions") or []
         if disk_id:
+            device = f"/dev/{disk_id}"
+            # Whole-disk rows matter on macOS: BitLocker volumes often appear
+            # with no readable partition table (label "disk", empty Content).
+            bitlocker = False
+            fstype = ""
+            label = "disk"
+            # BitLocker volumes often appear with no readable partition table.
+            if probe and not partitions:
+                bitlocker = probe_bitlocker_device(device)
+            if bitlocker:
+                fstype = "BitLocker"
+                label = "BitLocker"
             entries.append(
                 DiskEntry(
-                    device=f"/dev/{disk_id}",
+                    device=device,
                     size=_fmt_size(disk.get("Size")),
-                    label="disk",
-                    fstype="",
+                    label=label,
+                    fstype=fstype,
                     removable=False,
-                    bitlocker=False,
+                    bitlocker=bitlocker,
                 )
             )
-        for part in disk.get("Partitions", []) or []:
+        for part in partitions:
             part_id = part.get("DeviceIdentifier")
             if not part_id:
                 continue
-            name = part.get("VolumeName") or part.get("Content") or "partition"
-            content = (part.get("Content") or "").lower()
+            content = str(part.get("Content") or "")
+            name = part.get("VolumeName") or content or "partition"
+            content_l = content.lower()
+            device = f"/dev/{part_id}"
+            bitlocker = "bitlocker" in content_l or "fve" in content_l
+            if not bitlocker and probe and not looks_like_non_bitlocker(content):
+                bitlocker = probe_bitlocker_device(device)
+            fstype = content
+            label = str(name)
+            if bitlocker:
+                fstype = "BitLocker"
+                if not part.get("VolumeName"):
+                    label = "BitLocker"
             entries.append(
                 DiskEntry(
-                    device=f"/dev/{part_id}",
+                    device=device,
                     size=_fmt_size(part.get("Size")),
-                    label=str(name),
-                    fstype=str(part.get("Content") or ""),
+                    label=label,
+                    fstype=fstype,
                     removable=False,
-                    bitlocker="bitlocker" in content,
+                    bitlocker=bitlocker,
                     mountpoint="",
                 )
             )
+    entries.sort(key=lambda e: (not e.bitlocker, e.device))
     return entries
 
 

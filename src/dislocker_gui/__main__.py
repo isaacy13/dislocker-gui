@@ -31,12 +31,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Import Qt only when launching the UI.
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QStyleFactory
 
     from dislocker_gui.gui.main_window import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("dislocker-gui")
+    # Fusion applies stylesheets consistently (avoids clipped text / invisible
+    # radio indicators on macOS native style).
+    fusion = QStyleFactory.create("Fusion")
+    if fusion is not None:
+        app.setStyle(fusion)
     window = MainWindow(mock=args.mock)
     window.show()
     return app.exec()
