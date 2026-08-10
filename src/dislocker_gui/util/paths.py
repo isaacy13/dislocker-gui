@@ -22,8 +22,17 @@ def state_dir(home: Path | None = None) -> Path:
     return home / ".local" / "state" / APP_NAME
 
 
-def staging_dir(home: Path | None = None) -> Path:
-    """Private directory for FUSE/clear mount staging points."""
+def staging_dir(home: Path | None = None, *, platform: str | None = None) -> Path:
+    """
+    Private directory for FUSE/clear mount staging points.
+
+    On macOS this intentionally avoids ``Application Support`` (spaces break
+    macFUSE/dislocker mounts). Session JSON still lives under :func:`state_dir`.
+    """
+    home = home or Path.home()
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return home / "Library" / "Caches" / APP_NAME / "staging"
     return state_dir(home) / "staging"
 
 

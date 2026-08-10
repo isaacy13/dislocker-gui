@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
 from dislocker_gui.models import MountRequest, UnlockMethod
 
 
@@ -9,27 +14,30 @@ def build_dislocker_argv(
     dislocker_bin: str,
     req: MountRequest,
     fuse_mount: str,
-) -> tuple[list[str], str | None]:
+) -> tuple[list[str], str | None, dict[str, str] | None]:
     """
-    Return (argv, stdin_data).
+    Return ``(argv, stdin_data, env_updates)``.
 
-    For password/recovery unlock, the secret is supplied on stdin and the
-    corresponding flag is passed without an inline value so it does not appear
-    in ``ps`` output.
+    User passwords are passed via ``DISLOCKER_PASSWORD`` (read by dislocker
+    before stdin prompting). Recovery keys use stdin with ``-p``. Secrets are
+    never placed on the argv list.
     """
     argv = [dislocker_bin, "-V", req.volume]
     if req.readonly:
         argv.append("-r")
 
     stdin: str | None = None
+    env_updates: dict[str, str] | None = None
+
     if req.method == UnlockMethod.USER_PASSWORD:
         argv.append("-u")
-        stdin = req.secret if req.secret.endswith("\n") else req.secret + "\n"
+        # Prefer the env var dislocker documents for non-interactive use.
+        env_updates = {"DISLOCKER_PASSWORD": req.secret}
     elif req.method == UnlockMethod.RECOVERY_PASSWORD:
-        argv.append("-p")
-        # Normalize spaces; recovery keys are often written with dashes/spaces.
+        # Recovery prompts read /dev/tty (not stdin). Pass the key as the
+        # optional -p argument; dislocker zeroes it via hide_opt after parse.
         secret = req.secret.replace(" ", "").strip()
-        stdin = secret if secret.endswith("\n") else secret + "\n"
+        argv.extend(["-p", secret])
     elif req.method == UnlockMethod.BEK_FILE:
         from dislocker_gui.safety import assert_safe_bek_file
 
@@ -39,7 +47,43 @@ def build_dislocker_argv(
         raise ValueError(f"Unsupported unlock method: {req.method}")
 
     argv.extend(["--", fuse_mount])
-    return argv, stdin
+    return argv, stdin, env_updates
+
+
+def merge_env(updates: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Return a full environment mapping with ``updates`` applied, or None."""
+    if not updates:
+        return None
+    env = os.environ.copy()
+    env.update(updates)
+    return env
+
+
+def wait_for_dislocker_file(fuse_mount: Path, *, timeout: float = 20.0) -> Path:
+    """
+    Wait until FUSE presents ``dislocker-file`` under ``fuse_mount``.
+
+    dislocker often returns before macFUSE finishes publishing the virtual file.
+    """
+    target = fuse_mount / "dislocker-file"
+    deadline = time.monotonic() + timeout
+    last_listing = ""
+    while time.monotonic() < deadline:
+        try:
+            if target.exists():
+                return target
+        except OSError:
+            pass
+        try:
+            names = sorted(os.listdir(fuse_mount))
+            last_listing = ", ".join(names) if names else "(empty)"
+            if "dislocker-file" in names:
+                return target
+        except OSError as exc:
+            last_listing = f"(listdir failed: {exc})"
+        time.sleep(0.25)
+    detail = f" Mount contents: {last_listing}." if last_listing else ""
+    raise FileNotFoundError(f"dislocker did not create dislocker-file under {fuse_mount}.{detail}")
 
 
 def assert_safe_device(device: str, *, platform: str) -> None:

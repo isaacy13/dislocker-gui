@@ -31,21 +31,34 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Import Qt only when launching the UI.
+    from PySide6.QtGui import QColor, QPalette
     from PySide6.QtWidgets import QApplication, QStyleFactory
 
+    from dislocker_gui.gui.branding import make_app_icon
     from dislocker_gui.gui.main_window import MainWindow
+    from dislocker_gui.gui.styles import APP_STYLE
 
     app = QApplication(sys.argv)
     app.setApplicationName("dislocker-gui")
     app.setOrganizationName("dislocker-gui")
-    from dislocker_gui.gui.branding import make_app_icon
-
     app.setWindowIcon(make_app_icon())
     # Fusion applies stylesheets consistently (avoids clipped text / invisible
     # radio indicators on macOS native style).
     fusion = QStyleFactory.create("Fusion")
     if fusion is not None:
         app.setStyle(fusion)
+    # Force a light palette so QMessageBox/menus stay readable on dark macOS.
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#0f172a"))
+    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.Text, QColor("#0f172a"))
+    palette.setColor(QPalette.ColorRole.Button, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#0f172a"))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor("#dbeafe"))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#0f172a"))
+    app.setPalette(palette)
+    app.setStyleSheet(APP_STYLE)
     window = MainWindow(mock=args.mock)
     window.show()
     return app.exec()

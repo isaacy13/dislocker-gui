@@ -15,6 +15,8 @@ from dislocker_gui.platform.dislocker_cmd import (
     assert_safe_device,
     assert_safe_volume_label,
     build_dislocker_argv,
+    merge_env,
+    wait_for_dislocker_file,
 )
 from dislocker_gui.util import paths
 from dislocker_gui.util.bitlocker import ProbeStatus, probe_bitlocker_device_result
@@ -118,14 +120,19 @@ class LinuxMountBackend:
 
         try:
             log(f"Unlocking {req.volume} with dislocker…")
-            argv, stdin = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
-            result = run(argv, stdin_data=stdin, timeout=180)
+            argv, stdin, env_updates = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
+            result = run(argv, stdin_data=stdin, timeout=180, env=merge_env(env_updates))
             if not result.ok:
                 raise RunnerError(_friendly_dislocker_error(result.stderr, result.returncode))
 
-            dislocker_file = fuse_mp / "dislocker-file"
-            if not dislocker_file.exists():
-                raise RunnerError("dislocker did not create dislocker-file")
+            try:
+                dislocker_file = wait_for_dislocker_file(fuse_mp)
+            except FileNotFoundError as exc:
+                detail = (result.stderr or result.stdout or "").strip()
+                message = str(exc)
+                if detail:
+                    message = f"{message}\n{detail}"
+                raise RunnerError(message) from exc
 
             fstype = _probe_fstype(str(dislocker_file), deps)
             session.filesystem = fstype

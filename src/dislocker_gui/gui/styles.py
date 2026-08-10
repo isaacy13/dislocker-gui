@@ -50,19 +50,20 @@ QTableWidget {
     outline: none;
 }
 QTableWidget::item {
-    padding: 6px 8px;
+    padding: 8px;
 }
 QHeaderView::section {
     background: #f8fafc;
     color: #475569;
-    padding: 6px 8px;
+    padding: 8px;
     border: none;
+    border-right: 1px solid #e2e8f0;
     border-bottom: 1px solid #e2e8f0;
     font-weight: 600;
-    text-align: left;
 }
 QLineEdit, QTextEdit {
     background: #ffffff;
+    color: #0f172a;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 6px 10px;
@@ -77,10 +78,10 @@ QCheckBox, QRadioButton {
     color: #0f172a;
 }
 QRadioButton::indicator {
-    width: 16px;
-    height: 16px;
-    border-radius: 9px;
-    border: 2px solid #64748b;
+    width: 18px;
+    height: 18px;
+    border-radius: 10px;
+    border: 2px solid #334155;
     background: #ffffff;
 }
 QRadioButton::indicator:hover {
@@ -91,14 +92,14 @@ QRadioButton::indicator:checked {
     background: #ffffff;
 }
 QRadioButton::indicator:unchecked {
-    border: 2px solid #64748b;
+    border: 2px solid #334155;
     background: #ffffff;
 }
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
     border-radius: 4px;
-    border: 2px solid #64748b;
+    border: 2px solid #334155;
     background: #ffffff;
 }
 QCheckBox::indicator:checked {
@@ -107,6 +108,7 @@ QCheckBox::indicator:checked {
 }
 QPushButton {
     background: #ffffff;
+    color: #0f172a;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     padding: 6px 14px;
@@ -155,6 +157,7 @@ QPushButton#dangerButton:disabled {
 }
 QPushButton#ghostButton {
     background: transparent;
+    color: #0f172a;
     border: 1px solid #cbd5e1;
 }
 QSplitter::handle {
@@ -230,5 +233,55 @@ QStatusBar {
     background: #ffffff;
     border-top: 1px solid #e2e8f0;
     color: #64748b;
+}
+QMessageBox {
+    background-color: #ffffff;
+    color: #0f172a;
+}
+QMessageBox QLabel {
+    color: #0f172a;
+    background-color: transparent;
+    min-width: 280px;
+}
+QMessageBox QPushButton {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 16px;
+    min-height: 22px;
+    min-width: 72px;
+}
+QMessageBox QPushButton:hover {
+    background-color: #f8fafc;
+}
+QMessageBox QPushButton:default {
+    background-color: #2563eb;
+    color: #ffffff;
+    border: none;
+}
+QDialog {
+    background-color: #ffffff;
+    color: #0f172a;
+}
+QMenu {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    padding: 4px;
+}
+QMenu::item {
+    background-color: transparent;
+    color: #0f172a;
+    padding: 6px 24px 6px 12px;
+}
+QMenu::item:selected {
+    background-color: #dbeafe;
+    color: #0f172a;
+}
+QMenu::separator {
+    height: 1px;
+    background: #e2e8f0;
+    margin: 4px 8px;
 }
 """
