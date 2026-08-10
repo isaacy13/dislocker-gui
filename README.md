@@ -117,6 +117,8 @@ Mounting typically needs root:
 
 Passwords and recovery keys are fed to dislocker on **stdin** — they are not placed on the process command line.
 
+Elevation request files are short-lived, mode `0600`, and validated before root reads them. Session mount paths are confined under the app staging directory (or `/Volumes/<label>` on macOS) so a tampered session file cannot direct root to unmount arbitrary paths.
+
 ## Development
 
 ```bash
