@@ -1,0 +1,46 @@
+"""CLI entry point for dislocker-gui."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse args and launch the GUI."""
+    parser = argparse.ArgumentParser(
+        prog="dislocker-gui",
+        description="Graphical wrapper for dislocker (BitLocker on Linux and macOS)",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Use a mock backend (no real BitLocker hardware or dislocker required)",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="Print version and exit",
+    )
+    args = parser.parse_args(argv)
+
+    if args.version:
+        from dislocker_gui import __version__
+
+        print(__version__)
+        return 0
+
+    # Import Qt only when launching the UI.
+    from PySide6.QtWidgets import QApplication
+
+    from dislocker_gui.gui.main_window import MainWindow
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("dislocker-gui")
+    window = MainWindow(mock=args.mock)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
