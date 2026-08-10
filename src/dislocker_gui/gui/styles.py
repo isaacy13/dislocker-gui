@@ -22,7 +22,8 @@ QPushButton#primaryButton {
     font-weight: 600;
 }
 QPushButton#primaryButton:disabled {
-    background-color: #93c5fd;
+    background-color: #bfdbfe;
+    color: #eff6ff;
 }
 QPushButton#dangerButton {
     background-color: #dc2626;
@@ -33,7 +34,8 @@ QPushButton#dangerButton {
     font-weight: 600;
 }
 QPushButton#dangerButton:disabled {
-    background-color: #fca5a5;
+    background-color: #e5e7eb;
+    color: #9ca3af;
 }
 QTextEdit#logView {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
