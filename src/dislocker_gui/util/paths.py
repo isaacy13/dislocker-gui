@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import sys
 from pathlib import Path
 
@@ -14,15 +13,13 @@ def state_dir(home: Path | None = None) -> Path:
     """
     Return the per-user state directory for session files.
 
-    Linux: $XDG_STATE_HOME/dislocker-gui or ~/.local/state/dislocker-gui
-    macOS: ~/Library/Application Support/dislocker-gui
+    Always home-based (not XDG_STATE_HOME) so the unprivileged GUI and the
+    privileged child agree on the same paths after elevation.
     """
     home = home or Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
-    xdg = os.environ.get("XDG_STATE_HOME")
-    base = Path(xdg) if xdg else home / ".local" / "state"
-    return base / APP_NAME
+    return home / ".local" / "state" / APP_NAME
 
 
 def staging_dir(home: Path | None = None) -> Path:
@@ -33,6 +30,11 @@ def staging_dir(home: Path | None = None) -> Path:
 def session_path(home: Path | None = None) -> Path:
     """Path to the active mount session JSON file."""
     return state_dir(home) / "session.json"
+
+
+def requests_dir(home: Path | None = None) -> Path:
+    """Directory for short-lived elevation request files."""
+    return state_dir(home) / "requests"
 
 
 def ensure_dir(path: Path, mode: int = 0o700) -> Path:

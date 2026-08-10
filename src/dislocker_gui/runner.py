@@ -10,7 +10,9 @@ from dislocker_gui.deps import discover_deps
 from dislocker_gui.models import DepsStatus, MountRequest, MountSession, RunnerError
 from dislocker_gui.platform.base import MountBackend
 from dislocker_gui.platform.detect import get_mount_backend
+from dislocker_gui.safety import assert_safe_session_paths
 from dislocker_gui.session import clear_session, load_session, save_session, session_path
+from dislocker_gui.util.paths import APP_NAME
 
 LogFn = Callable[[str], None]
 
@@ -79,6 +81,12 @@ def unmount_volume(
     if backend is None:
         backend = get_mount_backend(mock=mock or session.platform == "mock")
 
+    home = _home_for_session_file(target)
+    try:
+        assert_safe_session_paths(session, home=home)
+    except ValueError as exc:
+        raise RunnerError(str(exc)) from exc
+
     if not mock and session.platform != "mock" and not elevated and os.geteuid() != 0:
         from dislocker_gui.elevate import run_elevated_unmount
 
@@ -119,3 +127,25 @@ def open_folder(path: str) -> None:
         run(["open", path], timeout=15)
     else:
         run(["xdg-open", path], timeout=15)
+
+
+def _home_for_session_file(session_file: Path) -> Path:
+    """
+    Infer the owning home directory from a session.json path.
+
+    Critical when running elevated as root so we do not use /root as home.
+    """
+    try:
+        path = session_file.resolve()
+    except OSError:
+        return Path.home()
+    if path.name != "session.json" or path.parent.name != APP_NAME:
+        return Path.home()
+    parent = path.parent.parent
+    # Linux: ~/.local/state/dislocker-gui/session.json
+    if parent.name == "state" and parent.parent.name == ".local":
+        return parent.parent.parent
+    # macOS: ~/Library/Application Support/dislocker-gui/session.json
+    if parent.name == "Application Support" and parent.parent.name == "Library":
+        return parent.parent.parent
+    return Path.home()

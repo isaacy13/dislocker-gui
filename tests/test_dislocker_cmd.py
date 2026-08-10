@@ -41,17 +41,30 @@ def test_recovery_password_strips_spaces() -> None:
     assert stdin.startswith("123456-789012")
 
 
-def test_bek_file_on_argv() -> None:
+def test_bek_file_on_argv(tmp_path) -> None:
+    bek = tmp_path / "key.BEK"
+    bek.write_bytes(b"bek")
     req = MountRequest(
         volume="/dev/disk2s1",
         method=UnlockMethod.BEK_FILE,
-        secret="/path/to/file.BEK",
+        secret=str(bek),
         readonly=True,
     )
     argv, stdin = build_dislocker_argv("dislocker", req, "/mnt/fuse")
     assert stdin is None
     assert "-f" in argv
-    assert "/path/to/file.BEK" in argv
+    assert str(bek.resolve()) in argv
+
+
+def test_bek_rejects_relative(tmp_path) -> None:
+    req = MountRequest(
+        volume="/dev/sdb1",
+        method=UnlockMethod.BEK_FILE,
+        secret="relative.bek",
+        readonly=True,
+    )
+    with pytest.raises(ValueError, match="absolute"):
+        build_dislocker_argv("dislocker", req, "/mnt/fuse")
 
 
 def test_safe_device_linux() -> None:
@@ -59,6 +72,8 @@ def test_safe_device_linux() -> None:
     assert_safe_device("/dev/nvme0n1p3", platform="linux")
     with pytest.raises(ValueError):
         assert_safe_device("/tmp/evil", platform="linux")
+    with pytest.raises(ValueError):
+        assert_safe_device("/dev/loop0", platform="linux")
 
 
 def test_safe_device_darwin() -> None:

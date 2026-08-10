@@ -132,13 +132,20 @@ class LinuxMountBackend:
 
     def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
         umount = deps.paths.get("umount") or "umount"
+        errors: list[str] = []
         if session.clear_mount:
             log(f"Unmounting {session.clear_mount}…")
-            run([umount, session.clear_mount], timeout=60)
+            res = run([umount, session.clear_mount], timeout=60)
+            if not res.ok and not _umount_already_gone(res.stderr):
+                errors.append(res.stderr.strip() or f"umount failed: {session.clear_mount}")
         if session.fuse_mount:
             log(f"Unmounting FUSE mount {session.fuse_mount}…")
-            run([umount, session.fuse_mount], timeout=60)
+            res = run([umount, session.fuse_mount], timeout=60)
+            if not res.ok and not _umount_already_gone(res.stderr):
+                errors.append(res.stderr.strip() or f"umount failed: {session.fuse_mount}")
         _cleanup_staging(session)
+        if errors:
+            raise RunnerError("Eject incomplete: " + "; ".join(errors))
         log("Safely ejected.")
 
     def session_active(self, session: MountSession) -> bool:
@@ -155,9 +162,20 @@ class LinuxMountBackend:
     def _rollback(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
         log("Rolling back partial mount…")
         try:
-            self.unmount(session, deps, log)
+            # Best-effort: swallow eject errors during rollback.
+            umount = deps.paths.get("umount") or "umount"
+            if session.clear_mount:
+                run([umount, session.clear_mount], timeout=60)
+            if session.fuse_mount:
+                run([umount, session.fuse_mount], timeout=60)
+            _cleanup_staging(session)
         except Exception as exc:
             log(f"Rollback warning: {exc}")
+
+
+def _umount_already_gone(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return "not mounted" in text or "no mount point" in text or "not currently mounted" in text
 
 
 def which_findmnt() -> str | None:

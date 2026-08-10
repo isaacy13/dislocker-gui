@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import json
 import os
+import pwd
 import sys
 from pathlib import Path
-from typing import Any
 
 from dislocker_gui.deps import discover_deps
 from dislocker_gui.models import MountRequest, RunnerError, UnlockMethod
 from dislocker_gui.platform.dislocker_cmd import assert_safe_device, assert_safe_volume_label
 from dislocker_gui.runner import mount_volume, unmount_volume
-from dislocker_gui.session import session_path
+from dislocker_gui.safety import assert_safe_session_paths, load_and_unlink_request
+from dislocker_gui.session import load_session, session_path
 from dislocker_gui.util import paths
 
 EXIT_OK = 0
@@ -36,12 +35,10 @@ def main(argv: list[str] | None = None) -> int:
             print("privileged module must run as root", file=sys.stderr)
             return EXIT_VALIDATION
 
-        payload = _load_request(args.request)
+        user_home = Path(pwd.getpwuid(args.uid).pw_dir)
+        payload = load_and_unlink_request(args.request, uid=args.uid, home=user_home)
         _validate(payload, expected_action=args.action, expected_uid=args.uid)
 
-        import pwd
-
-        user_home = Path(pwd.getpwuid(args.uid).pw_dir)
         sess = session_path(home=user_home)
         paths.ensure_dir(sess.parent)
 
@@ -70,7 +67,15 @@ def main(argv: list[str] | None = None) -> int:
                 uid=args.uid,
                 gid=int(payload["gid"]),
             )
+            # Confirm saved paths are confined (defense in depth).
+            saved = load_session(sess)
+            if saved is not None:
+                assert_safe_session_paths(saved, home=user_home)
         else:
+            existing = load_session(sess)
+            if existing is None:
+                raise RunnerError("No active mount session to eject.")
+            assert_safe_session_paths(existing, home=user_home)
             unmount_volume(deps, log, session_file=sess, elevated=True)
         return EXIT_OK
     except (ValueError, KeyError, TypeError) as exc:
@@ -84,24 +89,36 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_UNEXPECTED
 
 
-def _load_request(path: Path) -> dict[str, Any]:
-    raw = path.read_text(encoding="utf-8")
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("request root must be an object")
-    # Best-effort unlink so the secret does not linger.
-    with contextlib.suppress(OSError):
-        path.unlink(missing_ok=True)
-    return data
-
-
-def _validate(payload: dict[str, Any], *, expected_action: str, expected_uid: int) -> None:
+def _validate(payload: dict, *, expected_action: str, expected_uid: int) -> None:
+    allowed_mount = {
+        "action",
+        "uid",
+        "gid",
+        "volume",
+        "method",
+        "secret",
+        "readonly",
+        "volume_label",
+    }
+    allowed_unmount = {"action", "uid", "gid"}
+    allowed = allowed_mount if expected_action == "mount" else allowed_unmount
+    extra = set(payload) - allowed
+    if extra:
+        raise ValueError(f"unexpected fields: {sorted(extra)}")
     if payload.get("action") != expected_action:
         raise ValueError("action mismatch")
     if int(payload.get("uid", -1)) != expected_uid:
         raise ValueError("uid mismatch")
     if "gid" not in payload:
         raise ValueError("gid required")
+    # gid must belong to the same user (primary group check is best-effort)
+    try:
+        pw = pwd.getpwuid(expected_uid)
+        if int(payload["gid"]) != int(pw.pw_gid):
+            # Allow supplementary groups? Keep strict primary gid for v1.
+            raise ValueError("gid does not match invoking user primary group")
+    except KeyError as exc:
+        raise ValueError("uid has no passwd entry") from exc
     if expected_action == "mount":
         for key in ("volume", "method", "secret", "readonly"):
             if key not in payload:

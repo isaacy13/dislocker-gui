@@ -31,9 +31,10 @@ def build_dislocker_argv(
         secret = req.secret.replace(" ", "").strip()
         stdin = secret if secret.endswith("\n") else secret + "\n"
     elif req.method == UnlockMethod.BEK_FILE:
-        if not req.secret:
-            raise ValueError("BEK file path is required")
-        argv.extend(["-f", req.secret])
+        from dislocker_gui.safety import assert_safe_bek_file
+
+        bek = assert_safe_bek_file(req.secret)
+        argv.extend(["-f", str(bek)])
     else:
         raise ValueError(f"Unsupported unlock method: {req.method}")
 
@@ -48,10 +49,11 @@ def assert_safe_device(device: str, *, platform: str) -> None:
     if platform == "darwin":
         pattern = r"^/dev/disk\d+(s\d+)?$"
     else:
+        # Removable/physical block devices only — no loop/dm (too easy to abuse).
         pattern = (
             r"^/dev/"
             r"(sd[a-z]+\d*|nvme\d+n\d+(p\d+)?|vd[a-z]+\d*|xvd[a-z]+\d*|"
-            r"mmcblk\d+(p\d+)?|loop\d+|dm-\d+)$"
+            r"mmcblk\d+(p\d+)?)$"
         )
     if not re.fullmatch(pattern, device):
         raise ValueError(f"Refusing unsafe device path: {device}")

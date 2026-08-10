@@ -167,25 +167,40 @@ class DarwinMountBackend:
         umount = deps.paths.get("umount") or "umount"
         hdiutil = deps.paths.get("hdiutil") or "hdiutil"
         diskutil = deps.paths.get("diskutil") or "diskutil"
+        errors: list[str] = []
 
         if session.clear_mount:
             log(f"Unmounting {session.clear_mount}…")
-            run([diskutil, "unmount", session.clear_mount], timeout=60)
-            run([umount, session.clear_mount], timeout=30)
+            res = run([diskutil, "unmount", session.clear_mount], timeout=60)
+            if not res.ok:
+                res2 = run([umount, session.clear_mount], timeout=30)
+                if not res2.ok and not _umount_already_gone(res2.stderr + res.stderr):
+                    errors.append(
+                        res2.stderr.strip() or res.stderr.strip() or "volume unmount failed"
+                    )
 
         if session.raw_disk:
             log(f"Detaching {session.raw_disk}…")
-            run([hdiutil, "detach", session.raw_disk], timeout=60)
+            res = run([hdiutil, "detach", session.raw_disk], timeout=60)
+            if not res.ok and "not attached" not in (res.stderr or "").lower():
+                errors.append(res.stderr.strip() or f"hdiutil detach failed: {session.raw_disk}")
 
         if session.fuse_mount:
             log(f"Unmounting FUSE mount {session.fuse_mount}…")
-            run([umount, session.fuse_mount], timeout=60)
-            run([diskutil, "unmount", session.fuse_mount], timeout=30)
+            res = run([umount, session.fuse_mount], timeout=60)
+            if not res.ok:
+                res2 = run([diskutil, "unmount", session.fuse_mount], timeout=30)
+                if not res2.ok and not _umount_already_gone(res.stderr + res2.stderr):
+                    errors.append(
+                        res2.stderr.strip() or res.stderr.strip() or "FUSE unmount failed"
+                    )
 
         if session.fuse_mount:
             parent = Path(session.fuse_mount).parent
             if parent.name.startswith("darwin-"):
                 shutil.rmtree(parent, ignore_errors=True)
+        if errors:
+            raise RunnerError("Eject incomplete: " + "; ".join(errors))
         log("Safely ejected.")
 
     def session_active(self, session: MountSession) -> bool:
@@ -196,9 +211,31 @@ class DarwinMountBackend:
     def _rollback(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
         log("Rolling back partial mount…")
         try:
-            self.unmount(session, deps, log)
+            umount = deps.paths.get("umount") or "umount"
+            hdiutil = deps.paths.get("hdiutil") or "hdiutil"
+            diskutil = deps.paths.get("diskutil") or "diskutil"
+            if session.clear_mount:
+                run([diskutil, "unmount", session.clear_mount], timeout=60)
+                run([umount, session.clear_mount], timeout=30)
+            if session.raw_disk:
+                run([hdiutil, "detach", session.raw_disk], timeout=60)
+            if session.fuse_mount:
+                run([umount, session.fuse_mount], timeout=60)
+                parent = Path(session.fuse_mount).parent
+                if parent.name.startswith("darwin-"):
+                    shutil.rmtree(parent, ignore_errors=True)
         except Exception as exc:
             log(f"Rollback warning: {exc}")
+
+
+def _umount_already_gone(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return (
+        "not mounted" in text
+        or "no mount point" in text
+        or "not currently mounted" in text
+        or "could not find" in text
+    )
 
 
 def _parse_hdiutil_disk(stdout: str) -> str:

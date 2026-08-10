@@ -5,14 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QFileDialog,
-    QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
@@ -55,51 +56,126 @@ class MainWindow(QMainWindow):
         if mock:
             title += " [mock]"
         self.setWindowTitle(title)
-        self.setMinimumSize(780, 640)
+        self.setMinimumSize(860, 700)
         self.setStyleSheet(APP_STYLE)
 
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(12)
+
+        # Header
+        header = QVBoxLayout()
+        title_lbl = QLabel("BitLocker unlock")
+        title_lbl.setObjectName("titleLabel")
+        subtitle = QLabel(
+            "Select a volume, unlock it with your password or recovery key, then Safely Eject when done."
+        )
+        subtitle.setObjectName("subtitleLabel")
+        subtitle.setWordWrap(True)
+        header.addWidget(title_lbl)
+        header.addWidget(subtitle)
+        layout.addLayout(header)
 
         # Deps banner
         deps_row = QHBoxLayout()
         self.deps_label = QLabel()
         self.deps_label.setWordWrap(True)
         deps_row.addWidget(self.deps_label, stretch=1)
-        recheck = QPushButton("Recheck deps")
+        recheck = QPushButton("Recheck")
+        recheck.setObjectName("ghostButton")
         recheck.clicked.connect(self.refresh_deps)
         deps_row.addWidget(recheck)
         layout.addLayout(deps_row)
 
-        # Volumes
-        vol_box = QGroupBox("Volumes")
-        vol_layout = QVBoxLayout(vol_box)
-        tools = QHBoxLayout()
-        refresh = QPushButton("Refresh")
-        refresh.clicked.connect(self.refresh_disks)
-        tools.addWidget(refresh)
+        # Volumes card
+        vol_card = QFrame()
+        vol_card.setObjectName("card")
+        vol_layout = QVBoxLayout(vol_card)
+        vol_layout.setContentsMargins(14, 14, 14, 14)
+        vol_head = QHBoxLayout()
+        vol_title = QLabel("Volumes")
+        vol_title.setObjectName("sectionTitle")
+        vol_head.addWidget(vol_title)
+        vol_head.addStretch(1)
         self.bitlocker_only = QCheckBox("BitLocker only")
         self.bitlocker_only.setChecked(True)
         self.bitlocker_only.stateChanged.connect(self._rebuild_table)
-        tools.addWidget(self.bitlocker_only)
-        tools.addStretch(1)
-        vol_layout.addLayout(tools)
+        vol_head.addWidget(self.bitlocker_only)
+        refresh = QPushButton("Refresh")
+        refresh.setObjectName("ghostButton")
+        refresh.clicked.connect(self.refresh_disks)
+        vol_head.addWidget(refresh)
+        vol_layout.addLayout(vol_head)
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Device", "Size", "Label", "Type", "Status"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setShowGrid(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.setMinimumHeight(160)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.cellDoubleClicked.connect(self._on_row_activated)
         vol_layout.addWidget(self.table)
-        layout.addWidget(vol_box, stretch=2)
 
-        # Actions
-        act_box = QGroupBox("Unlock & Mount")
-        act_layout = QVBoxLayout(act_box)
+        self.empty_label = QLabel(
+            "No volumes to show.\nPlug in a BitLocker drive and click Refresh, "
+            "or uncheck “BitLocker only”."
+        )
+        self.empty_label.setObjectName("emptyState")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.hide()
+        vol_layout.addWidget(self.empty_label)
+        layout.addWidget(vol_card, stretch=2)
+
+        # Mounted status card (visible when mounted)
+        self.mounted_card = QFrame()
+        self.mounted_card.setObjectName("mountedCard")
+        mounted_layout = QVBoxLayout(self.mounted_card)
+        mounted_layout.setContentsMargins(14, 14, 14, 14)
+        mounted_title = QLabel("Volume unlocked and mounted")
+        mounted_title.setObjectName("mountedTitle")
+        mounted_layout.addWidget(mounted_title)
+        self.mount_path_label = QLabel("")
+        self.mount_path_label.setObjectName("mountedPath")
+        self.mount_path_label.setWordWrap(True)
+        self.mount_path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        mounted_layout.addWidget(self.mount_path_label)
+        tip = QLabel("Always use Safely Eject before unplugging the drive.")
+        tip.setObjectName("helperLabel")
+        mounted_layout.addWidget(tip)
+        mounted_btns = QHBoxLayout()
+        self.open_btn = QPushButton("Open folder")
+        self.open_btn.clicked.connect(self.open_mounted)
+        mounted_btns.addWidget(self.open_btn)
+        self.eject_btn = QPushButton("Safely Eject")
+        self.eject_btn.setObjectName("dangerButton")
+        self.eject_btn.clicked.connect(self.eject_mounted)
+        mounted_btns.addWidget(self.eject_btn)
+        mounted_btns.addStretch(1)
+        mounted_layout.addLayout(mounted_btns)
+        self.mounted_card.hide()
+        layout.addWidget(self.mounted_card)
+
+        # Unlock card (hidden while mounted)
+        self.unlock_card = QFrame()
+        self.unlock_card.setObjectName("card")
+        act_layout = QVBoxLayout(self.unlock_card)
+        act_layout.setContentsMargins(14, 14, 14, 14)
+        unlock_title = QLabel("Unlock")
+        unlock_title.setObjectName("sectionTitle")
+        act_layout.addWidget(unlock_title)
+        self.helper_label = QLabel("Choose how you unlock this volume.")
+        self.helper_label.setObjectName("helperLabel")
+        self.helper_label.setWordWrap(True)
+        act_layout.addWidget(self.helper_label)
 
         method_row = QHBoxLayout()
         self.method_password = QRadioButton("Password")
@@ -112,23 +188,26 @@ class MainWindow(QMainWindow):
         method_row.addStretch(1)
         act_layout.addLayout(method_row)
 
-        form = QFormLayout()
         secret_row = QHBoxLayout()
+        self.secret_label = QLabel("Password")
+        self.secret_label.setMinimumWidth(90)
+        secret_row.addWidget(self.secret_label)
         self.secret_edit = QLineEdit()
         self.secret_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.secret_edit.setPlaceholderText("BitLocker password")
         self.secret_edit.returnPressed.connect(self.mount_selected)
         secret_row.addWidget(self.secret_edit, stretch=1)
         self.show_secret = QPushButton("Show")
         self.show_secret.setCheckable(True)
+        self.show_secret.setObjectName("ghostButton")
         self.show_secret.toggled.connect(self._toggle_secret)
         secret_row.addWidget(self.show_secret)
         self.browse_bek = QPushButton("Browse…")
+        self.browse_bek.setObjectName("ghostButton")
         self.browse_bek.clicked.connect(self._browse_bek)
         self.browse_bek.setEnabled(False)
         secret_row.addWidget(self.browse_bek)
-        self.secret_label = QLabel("Password:")
-        form.addRow(self.secret_label, secret_row)
-        act_layout.addLayout(form)
+        act_layout.addLayout(secret_row)
 
         opts = QHBoxLayout()
         self.readonly = QCheckBox("Read-only (recommended)")
@@ -145,46 +224,42 @@ class MainWindow(QMainWindow):
         self.mount_btn.setObjectName("primaryButton")
         self.mount_btn.clicked.connect(self.mount_selected)
         btn_row.addWidget(self.mount_btn)
-        self.open_btn = QPushButton("Open Folder")
-        self.open_btn.clicked.connect(self.open_mounted)
-        self.open_btn.setEnabled(False)
-        btn_row.addWidget(self.open_btn)
-        self.eject_btn = QPushButton("Safely Eject")
-        self.eject_btn.setObjectName("dangerButton")
-        self.eject_btn.clicked.connect(self.eject_mounted)
-        self.eject_btn.setEnabled(False)
-        btn_row.addWidget(self.eject_btn)
         btn_row.addStretch(1)
         act_layout.addLayout(btn_row)
 
-        self.mount_path_label = QLabel("Not mounted")
-        act_layout.addWidget(self.mount_path_label)
         self.progress = QProgressBar()
-        self.progress.setRange(0, 0)  # indeterminate when shown
+        self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
         self.progress.hide()
         act_layout.addWidget(self.progress)
-        layout.addWidget(act_box)
+        layout.addWidget(self.unlock_card)
 
-        # Log
-        log_box = QGroupBox("Activity")
-        log_layout = QVBoxLayout(log_box)
+        # Activity card
+        log_card = QFrame()
+        log_card.setObjectName("card")
+        log_layout = QVBoxLayout(log_card)
+        log_layout.setContentsMargins(14, 14, 14, 14)
+        log_title = QLabel("Activity")
+        log_title.setObjectName("sectionTitle")
+        log_layout.addWidget(log_title)
         self.log_view = QTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(120)
+        self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         log_layout.addWidget(self.log_view)
-        layout.addWidget(log_box, stretch=1)
+        layout.addWidget(log_card, stretch=1)
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
 
-        # Esc must not abort an in-flight mount (unsafe partial FUSE state).
-        # When idle, Esc clears the secret field for a quick retry.
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._on_escape)
 
         self.refresh_deps()
         self.refresh_disks()
         self._restore_session()
+        self._update_mode_ui()
 
     # --- deps / disks -------------------------------------------------
     def refresh_deps(self) -> None:
@@ -197,21 +272,21 @@ class MainWindow(QMainWindow):
                     "umount": "/mock/umount",
                 },
             )
-            self.deps_label.setText("Mock mode — no real disks or dislocker required.")
+            self.deps_label.setText("✓ Mock mode — safe demo without real disks or dislocker.")
             self.deps_label.setObjectName("depsOk")
         else:
             self.deps = discover_deps()
             text = self.deps.summary_line()
             if self.deps.hints:
                 text += "\n" + " ".join(self.deps.hints[:2])
-            self.deps_label.setText(text)
+            prefix = "✓ " if self.deps.core_ok else "⚠ "
+            self.deps_label.setText(prefix + text)
             if self.deps.core_ok and not self.deps.missing_optional:
                 self.deps_label.setObjectName("depsOk")
             elif self.deps.core_ok:
                 self.deps_label.setObjectName("depsWarn")
             else:
                 self.deps_label.setObjectName("depsBad")
-        # Force style refresh for objectName changes
         self.deps_label.style().unpolish(self.deps_label)
         self.deps_label.style().polish(self.deps_label)
 
@@ -229,7 +304,6 @@ class MainWindow(QMainWindow):
         rows = self.entries
         if self.bitlocker_only.isChecked():
             filtered = [e for e in rows if e.bitlocker]
-            # On macOS detection is weak — fall back to all if empty.
             if filtered or any(e.bitlocker for e in rows):
                 rows = filtered
         mounted_device = self.session.device if self.session else None
@@ -244,8 +318,14 @@ class MainWindow(QMainWindow):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, entry.device)
+                if c == 4:
+                    if status == "Mounted":
+                        item.setForeground(QBrush(QColor("#047857")))
+                    else:
+                        item.setForeground(QBrush(QColor("#b45309")))
                 self.table.setItem(r, c, item)
-        self.table.resizeColumnsToContents()
+        self.table.setVisible(bool(rows))
+        self.empty_label.setVisible(not bool(rows))
         self._on_selection_changed()
 
     def _selected_entry(self) -> DiskEntry | None:
@@ -266,29 +346,46 @@ class MainWindow(QMainWindow):
         self.eject_btn.setEnabled(mounted and not busy)
         self.open_btn.setEnabled(mounted and not busy)
 
+    def _on_row_activated(self, *_args) -> None:
+        if self.session is None:
+            self.secret_edit.setFocus()
+            self.secret_edit.selectAll()
+
     # --- unlock method ------------------------------------------------
     def _on_method_changed(self) -> None:
         if self.method_bek.isChecked():
-            self.secret_label.setText("BEK file:")
+            self.secret_label.setText("BEK file")
+            self.helper_label.setText(
+                "Select a .bek key file from a USB recovery key. Path must be absolute."
+            )
             self.secret_edit.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.secret_edit.setPlaceholderText("/path/to/XXXX.BEK")
             self.browse_bek.setEnabled(True)
             self.show_secret.setEnabled(False)
         elif self.method_recovery.isChecked():
-            self.secret_label.setText("Recovery key:")
+            self.secret_label.setText("Recovery key")
+            self.helper_label.setText(
+                "Enter the 48-digit recovery key (dashes optional), usually from your Microsoft account."
+            )
             self.secret_edit.setEchoMode(
                 QLineEdit.EchoMode.Normal
                 if self.show_secret.isChecked()
                 else QLineEdit.EchoMode.Password
+            )
+            self.secret_edit.setPlaceholderText(
+                "XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX"
             )
             self.browse_bek.setEnabled(False)
             self.show_secret.setEnabled(True)
         else:
-            self.secret_label.setText("Password:")
+            self.secret_label.setText("Password")
+            self.helper_label.setText("Enter the BitLocker password used to unlock this volume.")
             self.secret_edit.setEchoMode(
                 QLineEdit.EchoMode.Normal
                 if self.show_secret.isChecked()
                 else QLineEdit.EchoMode.Password
             )
+            self.secret_edit.setPlaceholderText("BitLocker password")
             self.browse_bek.setEnabled(False)
             self.show_secret.setEnabled(True)
 
@@ -313,6 +410,14 @@ class MainWindow(QMainWindow):
         if self.method_recovery.isChecked():
             return UnlockMethod.RECOVERY_PASSWORD
         return UnlockMethod.USER_PASSWORD
+
+    def _update_mode_ui(self) -> None:
+        mounted = self.session is not None
+        self.mounted_card.setVisible(mounted)
+        self.unlock_card.setVisible(not mounted)
+        if mounted and self.session is not None:
+            self.mount_path_label.setText(self.session.clear_mount)
+        self._on_selection_changed()
 
     # --- mount / eject ------------------------------------------------
     def mount_selected(self) -> None:
@@ -348,7 +453,6 @@ class MainWindow(QMainWindow):
                 return
 
         label = entry.label.strip() or "BitLocker"
-        # Sanitize label for mount path.
         safe = (
             "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in label)[:32] or "BitLocker"
         )
@@ -377,10 +481,10 @@ class MainWindow(QMainWindow):
     def _on_mount_ok(self, session: object) -> None:
         assert isinstance(session, MountSession)
         self.session = session
-        self.mount_path_label.setText(f"Mounted at: {session.clear_mount}")
         self._set_busy(False, "Mounted")
         self.secret_edit.clear()
         self._log(f"Success — mounted at {session.clear_mount}")
+        self._update_mode_ui()
         self._rebuild_table()
         if self.open_after.isChecked():
             try:
@@ -392,6 +496,8 @@ class MainWindow(QMainWindow):
         self._set_busy(False, "Mount failed")
         self._log(f"Error: {message}")
         QMessageBox.critical(self, "Mount failed", message)
+        self.secret_edit.setFocus()
+        self.secret_edit.selectAll()
 
     def eject_mounted(self) -> None:
         if self.session is None:
@@ -411,9 +517,9 @@ class MainWindow(QMainWindow):
 
     def _on_eject_ok(self) -> None:
         self.session = None
-        self.mount_path_label.setText("Not mounted")
         self._set_busy(False, "Ejected")
         self._log("Volume safely ejected.")
+        self._update_mode_ui()
         self.refresh_disks()
 
     def _on_eject_err(self, message: str) -> None:
@@ -432,14 +538,13 @@ class MainWindow(QMainWindow):
     def _restore_session(self) -> None:
         session = reconcile_session(self.deps, mock=self.mock, session_file=self._session_file)
         if session is None:
-            # Still show a loaded-but-stale? already cleared.
             leftover = load_session(self._session_file)
             if leftover:
                 self._log("Cleared stale session file.")
             return
         self.session = session
-        self.mount_path_label.setText(f"Mounted at: {session.clear_mount}")
         self._log(f"Restored active session at {session.clear_mount}")
+        self._update_mode_ui()
         self._rebuild_table()
 
     def _set_busy(self, busy: bool, status: str) -> None:
@@ -458,7 +563,6 @@ class MainWindow(QMainWindow):
         self.secret_edit.setEnabled(not busy)
 
     def _on_escape(self) -> None:
-        """Ignore Esc while a mount/eject worker runs; otherwise clear the secret."""
         if self._worker is not None and self._worker.isRunning():
             self._log("Cannot cancel while a mount/eject is in progress.")
             return

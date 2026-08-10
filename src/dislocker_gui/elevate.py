@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shlex
 import sys
 import tempfile
 from collections.abc import Callable
@@ -70,7 +72,10 @@ def run_elevated_unmount(log: LogFn, *, session_path: Path) -> None:
 
 
 def _write_request(payload: dict) -> Path:
-    base = paths.ensure_dir(paths.state_dir() / "requests")
+    base = paths.ensure_dir(paths.requests_dir())
+    # Ensure directory is not group/world writable.
+    with contextlib.suppress(OSError):
+        os.chmod(base, 0o700)
     fd, name = tempfile.mkstemp(prefix="dislocker-gui-req-", suffix=".json", dir=str(base))
     path = Path(name)
     try:
@@ -99,12 +104,9 @@ def _run_privileged(action: str, request: Path, log: LogFn) -> None:
     ]
 
     if sys.platform == "darwin":
-        # Prefer already-root launches; osascript as a best-effort fallback.
-        script = (
-            'do shell script "'
-            + " ".join(_osascript_escape(a) for a in module_argv)
-            + '" with administrator privileges'
-        )
+        # Quote each argv for /bin/sh so spaces/$/` cannot break out of do shell script.
+        quoted = " ".join(shlex.quote(a) for a in module_argv)
+        script = f"do shell script {json.dumps(quoted)} with administrator privileges"
         result = run(["osascript", "-e", script], timeout=300)
         if not result.ok:
             raise RunnerError(
@@ -129,7 +131,3 @@ def _run_privileged(action: str, request: Path, log: LogFn) -> None:
         "Mounting BitLocker volumes requires administrator privileges.\n"
         "Install pkexec (policykit-1) or relaunch with: sudo ./run.sh"
     )
-
-
-def _osascript_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
