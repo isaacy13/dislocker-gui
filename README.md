@@ -82,6 +82,30 @@ Always use **Safely Eject** in this app. Ejecting only from a file manager can l
 ./run.sh --mock
 ```
 
+## Hardware checklist
+
+After installing system dependencies, verify on a real BitLocker volume:
+
+1. Dependency banner is green (or optional-only warnings)
+2. Password unlock in **read-only** mode
+3. Recovery key unlock
+4. BEK file unlock (if you have a `.bek`)
+5. **Safely Eject**, then replug and unlock again
+6. Wrong password shows a clear error and lets you retry
+7. Quit with a mounted volume prompts to Safely Eject
+
+### Linux notes
+
+- Prefer removable USB BitLocker drives for first tests
+- `lsblk -f` should show `BitLocker` for encrypted partitions
+- Graphical elevation uses `pkexec` when available
+
+### macOS notes
+
+- Launch with `sudo ./run.sh`
+- NTFS volumes need `ntfs-3g`; FAT/ExFAT BitLocker To Go uses system mount helpers
+- Approve macFUSE when prompted by macOS
+
 ## Elevation
 
 Mounting typically needs root:

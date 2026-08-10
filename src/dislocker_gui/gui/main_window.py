@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QStatusBar,
@@ -157,6 +159,11 @@ class MainWindow(QMainWindow):
 
         self.mount_path_label = QLabel("Not mounted")
         act_layout.addWidget(self.mount_path_label)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)  # indeterminate when shown
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        act_layout.addWidget(self.progress)
         layout.addWidget(act_box)
 
         # Log
@@ -170,6 +177,10 @@ class MainWindow(QMainWindow):
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
+
+        # Esc must not abort an in-flight mount (unsafe partial FUSE state).
+        # When idle, Esc clears the secret field for a quick retry.
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._on_escape)
 
         self.refresh_deps()
         self.refresh_disks()
@@ -221,11 +232,15 @@ class MainWindow(QMainWindow):
             # On macOS detection is weak — fall back to all if empty.
             if filtered or any(e.bitlocker for e in rows):
                 rows = filtered
+        mounted_device = self.session.device if self.session else None
         self.table.setRowCount(0)
         for entry in rows:
             r = self.table.rowCount()
             self.table.insertRow(r)
-            values = [entry.device, entry.size, entry.label, entry.fstype or "?", entry.status]
+            status = (
+                "Mounted" if mounted_device and entry.device == mounted_device else entry.status
+            )
+            values = [entry.device, entry.size, entry.label, entry.fstype or "?", status]
             for c, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, entry.device)
@@ -366,6 +381,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False, "Mounted")
         self.secret_edit.clear()
         self._log(f"Success — mounted at {session.clear_mount}")
+        self._rebuild_table()
         if self.open_after.isChecked():
             try:
                 open_folder(session.clear_mount)
@@ -424,11 +440,14 @@ class MainWindow(QMainWindow):
         self.session = session
         self.mount_path_label.setText(f"Mounted at: {session.clear_mount}")
         self._log(f"Restored active session at {session.clear_mount}")
-        self._on_selection_changed()
+        self._rebuild_table()
 
     def _set_busy(self, busy: bool, status: str) -> None:
         self.statusBar().showMessage(status)
-        if not busy:
+        if busy:
+            self.progress.show()
+        else:
+            self.progress.hide()
             self._worker = None
         self.mount_btn.setEnabled(
             False if busy else self._selected_entry() is not None and self.session is None
@@ -436,6 +455,15 @@ class MainWindow(QMainWindow):
         self.eject_btn.setEnabled(False if busy else self.session is not None)
         self.open_btn.setEnabled(False if busy else self.session is not None)
         self.table.setEnabled(not busy)
+        self.secret_edit.setEnabled(not busy)
+
+    def _on_escape(self) -> None:
+        """Ignore Esc while a mount/eject worker runs; otherwise clear the secret."""
+        if self._worker is not None and self._worker.isRunning():
+            self._log("Cannot cancel while a mount/eject is in progress.")
+            return
+        self.secret_edit.clear()
+        self.secret_edit.setFocus()
 
     def _log(self, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
