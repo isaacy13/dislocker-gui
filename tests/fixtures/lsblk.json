@@ -1,0 +1,58 @@
+{
+  "blockdevices": [
+    {
+      "name": "sda",
+      "path": "/dev/sda",
+      "size": "500107862016",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "mountpoint": null,
+      "rm": false,
+      "children": [
+        {
+          "name": "sda1",
+          "path": "/dev/sda1",
+          "size": "536870912",
+          "type": "part",
+          "fstype": "vfat",
+          "label": "EFI",
+          "mountpoint": "/boot/efi",
+          "rm": false
+        },
+        {
+          "name": "sda2",
+          "path": "/dev/sda2",
+          "size": "499570991104",
+          "type": "part",
+          "fstype": "BitLocker",
+          "label": "WINDOWS",
+          "mountpoint": null,
+          "rm": false
+        }
+      ]
+    },
+    {
+      "name": "sdb",
+      "path": "/dev/sdb",
+      "size": "16008609792",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "mountpoint": null,
+      "rm": true,
+      "children": [
+        {
+          "name": "sdb1",
+          "path": "/dev/sdb1",
+          "size": "16008609792",
+          "type": "part",
+          "fstype": "BitLocker",
+          "label": "USB",
+          "mountpoint": null,
+          "rm": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+0.2.0 — Security hardening & UX refresh
+
+- Confine session mount paths before privileged unmount (blocks arbitrary umount)
+- Align state directory (home-based) so elevated mounts match the GUI session
+- Harden elevation request files (ownership/mode/O_NOFOLLOW) and osascript quoting
+- Validate BEK paths; reject loop/dm device targets on Linux
+- Propagate unmount failures instead of silently clearing session state
+- Redesigned UI: clearer hierarchy, mounted status card, empty state, unlock helpers
+
+0.1.0 — Initial release
+
+- Cross-platform GUI (Linux + macOS) wrapping dislocker
+- Unlock via password, recovery key, or BEK file
+- Read-only mounts by default; session-tracked Safely Eject
+- Mock mode for demos without BitLocker hardware

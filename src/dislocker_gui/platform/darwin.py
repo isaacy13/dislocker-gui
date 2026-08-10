@@ -1,0 +1,321 @@
+"""macOS disk enumeration and mount backend."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from dislocker_gui.models import DepsStatus, DiskEntry, MountRequest, MountSession, RunnerError
+from dislocker_gui.platform.base import LogFn
+from dislocker_gui.platform.dislocker_cmd import (
+    assert_safe_device,
+    assert_safe_volume_label,
+    build_dislocker_argv,
+)
+from dislocker_gui.util import paths
+from dislocker_gui.util.proc import run
+
+
+def _friendly_dislocker_error(stderr: str, code: int) -> str:
+    text = (stderr or "").strip()
+    lower = text.lower()
+    if "password" in lower or "auth" in lower or code in {1, 2}:
+        return "Unlock failed — check the password or recovery key."
+    return text or f"dislocker failed (exit {code})"
+
+
+def parse_diskutil_plist(data: dict) -> list[DiskEntry]:
+    """Parse diskutil list -plist structure into DiskEntry rows."""
+    entries: list[DiskEntry] = []
+    for disk in data.get("AllDisksAndPartitions", []) or []:
+        disk_id = disk.get("DeviceIdentifier")
+        if disk_id:
+            entries.append(
+                DiskEntry(
+                    device=f"/dev/{disk_id}",
+                    size=_fmt_size(disk.get("Size")),
+                    label="disk",
+                    fstype="",
+                    removable=False,
+                    bitlocker=False,
+                )
+            )
+        for part in disk.get("Partitions", []) or []:
+            part_id = part.get("DeviceIdentifier")
+            if not part_id:
+                continue
+            name = part.get("VolumeName") or part.get("Content") or "partition"
+            content = (part.get("Content") or "").lower()
+            entries.append(
+                DiskEntry(
+                    device=f"/dev/{part_id}",
+                    size=_fmt_size(part.get("Size")),
+                    label=str(name),
+                    fstype=str(part.get("Content") or ""),
+                    removable=False,
+                    bitlocker="bitlocker" in content,
+                    mountpoint="",
+                )
+            )
+    return entries
+
+
+class DarwinDiskProvider:
+    """Enumerate disks via diskutil list -plist."""
+
+    def list_disks(self) -> list[DiskEntry]:
+        proc = subprocess.run(
+            ["diskutil", "list", "-plist"],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(err or "diskutil list failed")
+        data = plistlib.loads(proc.stdout)
+        return parse_diskutil_plist(data)
+
+
+class DarwinMountBackend:
+    """dislocker → hdiutil attach → filesystem mount on macOS."""
+
+    def mount(
+        self,
+        req: MountRequest,
+        deps: DepsStatus,
+        log: LogFn,
+        *,
+        uid: int | None = None,
+        gid: int | None = None,
+    ) -> MountSession:
+        assert_safe_device(req.volume, platform="darwin")
+        label = assert_safe_volume_label(req.volume_label)
+        dislocker_bin = deps.paths.get("dislocker")
+        hdiutil = deps.paths.get("hdiutil") or "hdiutil"
+        if not dislocker_bin:
+            raise RunnerError("Missing dislocker binary")
+
+        uid = os.getuid() if uid is None else uid
+        gid = os.getgid() if gid is None else gid
+
+        stamp = str(int(time.time()))
+        base = paths.ensure_dir(paths.staging_dir() / f"darwin-{stamp}")
+        fuse_mp = paths.ensure_dir(base / "fuse")
+        clear_mp = Path("/Volumes") / label
+        if clear_mp.exists():
+            clear_mp = Path("/Volumes") / f"{label}-{stamp[-4:]}"
+
+        session = MountSession(
+            device=req.volume,
+            fuse_mount=str(fuse_mp),
+            clear_mount=str(clear_mp),
+            readonly=req.readonly,
+            platform="darwin",
+            volume_label=label,
+        )
+
+        try:
+            log(f"Unlocking {req.volume} with dislocker…")
+            argv, stdin = build_dislocker_argv(dislocker_bin, req, str(fuse_mp))
+            result = run(argv, stdin_data=stdin, timeout=180)
+            if not result.ok:
+                raise RunnerError(_friendly_dislocker_error(result.stderr, result.returncode))
+
+            dislocker_file = fuse_mp / "dislocker-file"
+            if not dislocker_file.exists():
+                raise RunnerError("dislocker did not create dislocker-file")
+
+            log("Attaching decrypted image with hdiutil…")
+            attach = run(
+                [
+                    hdiutil,
+                    "attach",
+                    "-imagekey",
+                    "diskimage-class=CRawDiskImage",
+                    "-nomount",
+                    str(dislocker_file),
+                ],
+                timeout=60,
+            )
+            if not attach.ok:
+                raise RunnerError(attach.stderr.strip() or "hdiutil attach failed")
+            raw_disk = _parse_hdiutil_disk(attach.stdout)
+            if not raw_disk:
+                raise RunnerError("Could not parse hdiutil attach output")
+            session.raw_disk = raw_disk
+            log(f"Attached raw disk {raw_disk}")
+
+            fstype = _probe_darwin_fs(raw_disk)
+            session.filesystem = fstype
+            clear_mp.mkdir(parents=True, exist_ok=True)
+
+            log(f"Mounting {fstype or 'filesystem'} at {clear_mp}…")
+            _mount_fs(deps, raw_disk, clear_mp, fstype, req.readonly, uid, gid, log)
+            log(f"Mounted at {clear_mp}")
+            return session
+        except Exception:
+            self._rollback(session, deps, log)
+            raise
+
+    def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
+        umount = deps.paths.get("umount") or "umount"
+        hdiutil = deps.paths.get("hdiutil") or "hdiutil"
+        diskutil = deps.paths.get("diskutil") or "diskutil"
+        errors: list[str] = []
+
+        if session.clear_mount:
+            log(f"Unmounting {session.clear_mount}…")
+            res = run([diskutil, "unmount", session.clear_mount], timeout=60)
+            if not res.ok:
+                res2 = run([umount, session.clear_mount], timeout=30)
+                if not res2.ok and not _umount_already_gone(res2.stderr + res.stderr):
+                    errors.append(
+                        res2.stderr.strip() or res.stderr.strip() or "volume unmount failed"
+                    )
+
+        if session.raw_disk:
+            log(f"Detaching {session.raw_disk}…")
+            res = run([hdiutil, "detach", session.raw_disk], timeout=60)
+            if not res.ok and "not attached" not in (res.stderr or "").lower():
+                errors.append(res.stderr.strip() or f"hdiutil detach failed: {session.raw_disk}")
+
+        if session.fuse_mount:
+            log(f"Unmounting FUSE mount {session.fuse_mount}…")
+            res = run([umount, session.fuse_mount], timeout=60)
+            if not res.ok:
+                res2 = run([diskutil, "unmount", session.fuse_mount], timeout=30)
+                if not res2.ok and not _umount_already_gone(res.stderr + res2.stderr):
+                    errors.append(
+                        res2.stderr.strip() or res.stderr.strip() or "FUSE unmount failed"
+                    )
+
+        if session.fuse_mount:
+            parent = Path(session.fuse_mount).parent
+            if parent.name.startswith("darwin-"):
+                shutil.rmtree(parent, ignore_errors=True)
+        if errors:
+            raise RunnerError("Eject incomplete: " + "; ".join(errors))
+        log("Safely ejected.")
+
+    def session_active(self, session: MountSession) -> bool:
+        if not session.clear_mount:
+            return False
+        return Path(session.clear_mount).is_dir() and os.path.ismount(session.clear_mount)
+
+    def _rollback(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
+        log("Rolling back partial mount…")
+        try:
+            umount = deps.paths.get("umount") or "umount"
+            hdiutil = deps.paths.get("hdiutil") or "hdiutil"
+            diskutil = deps.paths.get("diskutil") or "diskutil"
+            if session.clear_mount:
+                run([diskutil, "unmount", session.clear_mount], timeout=60)
+                run([umount, session.clear_mount], timeout=30)
+            if session.raw_disk:
+                run([hdiutil, "detach", session.raw_disk], timeout=60)
+            if session.fuse_mount:
+                run([umount, session.fuse_mount], timeout=60)
+                parent = Path(session.fuse_mount).parent
+                if parent.name.startswith("darwin-"):
+                    shutil.rmtree(parent, ignore_errors=True)
+        except Exception as exc:
+            log(f"Rollback warning: {exc}")
+
+
+def _umount_already_gone(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return (
+        "not mounted" in text
+        or "no mount point" in text
+        or "not currently mounted" in text
+        or "could not find" in text
+    )
+
+
+def _parse_hdiutil_disk(stdout: str) -> str:
+    for line in stdout.splitlines():
+        match = re.search(r"(/dev/disk\d+)", line)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _probe_darwin_fs(raw_disk: str) -> str:
+    proc = subprocess.run(
+        ["diskutil", "info", "-plist", raw_disk],
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        return "ntfs"
+    try:
+        info = plistlib.loads(proc.stdout)
+    except Exception:
+        return "ntfs"
+    filesystem = str(info.get("FilesystemType") or info.get("FilesystemName") or "").lower()
+    if "exfat" in filesystem:
+        return "exfat"
+    if "fat" in filesystem or "msdos" in filesystem:
+        return "msdos"
+    return "ntfs"
+
+
+def _mount_fs(
+    deps: DepsStatus,
+    raw_disk: str,
+    clear_mp: Path,
+    fstype: str,
+    readonly: bool,
+    uid: int,
+    gid: int,
+    log: LogFn,
+) -> None:
+    if fstype == "ntfs":
+        ntfs = deps.paths.get("ntfs-3g")
+        if not ntfs:
+            raise RunnerError(
+                "ntfs-3g is required to mount NTFS BitLocker volumes on macOS. "
+                "Install it or use a FAT/ExFAT BitLocker To Go volume."
+            )
+        opts = [f"uid={uid}", f"gid={gid}"]
+        if readonly:
+            opts.append("ro")
+        res = run([ntfs, "-o", ",".join(opts), raw_disk, str(clear_mp)], timeout=60)
+        if not res.ok:
+            raise RunnerError(res.stderr.strip() or "ntfs-3g mount failed")
+        return
+
+    if fstype == "exfat":
+        helper = deps.paths.get("mount_exfat") or "mount_exfat"
+    else:
+        helper = deps.paths.get("mount_msdos") or "mount_msdos"
+    argv = [helper]
+    if readonly:
+        argv.extend(["-o", "rdonly"])
+    argv.extend([raw_disk, str(clear_mp)])
+    log(f"Using {helper}")
+    res = run(argv, timeout=60)
+    if not res.ok:
+        raise RunnerError(res.stderr.strip() or f"{helper} failed")
+
+
+def _fmt_size(num_bytes: object) -> str:
+    try:
+        n = float(num_bytes)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "?"
+    units = ["B", "KB", "MB", "GB", "TB"]
+    idx = 0
+    while n >= 1024 and idx < len(units) - 1:
+        n /= 1024.0
+        idx += 1
+    if idx == 0:
+        return f"{int(n)} {units[idx]}"
+    return f"{n:.1f} {units[idx]}"

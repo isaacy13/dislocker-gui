@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=dislocker-gui
+Comment=Unlock and mount BitLocker volumes with dislocker
+Exec=dislocker-gui
+Icon=drive-harddisk-encrypted
+Terminal=false
+Categories=Utility;System;
+Keywords=bitlocker;dislocker;encrypt;
