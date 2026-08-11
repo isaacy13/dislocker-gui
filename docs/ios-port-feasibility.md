@@ -2,6 +2,8 @@
 
 **Verdict:** A faithful port of **dislocker-gui** (or desktop dislocker’s plug-in USB BitLocker workflow) to App Store iOS/iPadOS is **not practically feasible**. BitLocker *cryptography* from libdislocker could be reused in a native app, but iOS does not expose the raw block-device access that dislocker needs to unlock real BitLocker volumes on USB drives.
 
+**Companion twist (USB on phone, mount on nearby laptop):** sharing *files* over Wi‑Fi only works after iOS can already see a clear filesystem—so it fails for BitLocker. Streaming *raw blocks* to the laptop so dislocker runs there is elegant in theory but still needs that same raw USB access on iOS. The workable companion is the inverse: keep the stick on the laptop and use the phone as a remote UI.
+
 There are still no known App Store apps that unlock BitLocker USB sticks on iPhone/iPad. That gap is explained by platform constraints, not missing GUI work.
 
 ---
@@ -148,6 +150,69 @@ Without that gate opening (Apple API change, or a DEXT + owned hardware strategy
 
 ---
 
+## Companion idea: USB on iOS, “virtual mount” on a nearby laptop
+
+Could the stick stay plugged into the phone/iPad while a laptop on the same Wi‑Fi mounts it (raw or decrypted)?
+
+**Short answer:** File sharing from iOS to a laptop is easy for *normal* USB volumes. For **BitLocker**, the laptop cannot mount what the phone cannot read. Relaying encrypted *blocks* to the laptop (so dislocker runs on the laptop) still requires raw sector access on the iOS side—the same gate as a full native port. Inverting the setup (USB on the laptop, phone as remote UI) is the only companion pattern that is practical with today’s APIs.
+
+### Variant F — File-level share (WebDAV/SMB/HTTP from iOS → laptop)
+
+Apps already turn an iPhone/iPad into a LAN file server (WebDAV/SMB/browser). The laptop mounts that share in Finder/Explorer.
+
+```text
+USB → iOS system mounts clear FS → app serves files → Wi‑Fi → laptop
+```
+
+| Works when… | Fails when… |
+|-------------|-------------|
+| Stick is FAT/exFAT (or other FS iOS mounts) | Stick is BitLocker (system never mounts; app has no file tree to share) |
+
+This does **not** unlock BitLocker. It only forwards files the OS already exposed.
+
+### Variant G — Block-level relay (iOS → NBD/USB‑over‑IP → laptop dislocker)
+
+Desktop precedent exists the other direction (e.g. macOS `nbdkit` exporting `/dev/diskN` to a Linux host that mounts NTFS). Hypothetical reverse:
+
+```text
+BitLocker USB → iPad claims raw MSC (DriverKit)
+             → stream sectors over LAN (NBD / custom)
+             → laptop /dev/nbd0
+             → dislocker-fuse + mount (existing dislocker-gui)
+```
+
+**Why this is attractive if raw I/O existed:** the phone stays a thin bridge; crypto, NTFS, and the current GUI stay on the laptop. Wi‑Fi random I/O would be slower than local USB but usable for browsing/copy.
+
+**Why it still fails for a general App Store product:** someone on the iPad must read/write arbitrary mass-storage sectors. Public iOS APIs do not; DriverKit is iPad/M-series, VID-scoped, and Apple discourages using it as a generic mass-storage grabber. Without that, there is nothing to put on the wire.
+
+Ciphertext-on-the-LAN is not the hard problem; **getting ciphertext off the stick on iOS** is.
+
+### Variant H — Invert placement (USB on laptop, iOS as remote control)
+
+```text
+BitLocker USB → laptop (dislocker-gui as today)
+iPhone/iPad   → companion app over LAN/Bluetooth
+              → enter password / tap Unlock / Safely Eject
+              → optional: browse via SMB exported from the laptop mount
+```
+
+**Feasibility: Yes.** This is ordinary client/server UX around the existing desktop stack—no iOS raw USB, no FUSE on phone. It does **not** satisfy “physically connected to the iOS device,” but it is the companion architecture that actually works.
+
+### Variant I — Hardware intermediary (Pi / USB Ethernet gadget / travel router)
+
+Stick plugs into a small Linux box (or a branded bridge you ship); that box runs NBD or dislocker; phone is UI; laptop mounts the share. Feasible as a **hardware+software** product, not as “stock USB stick + stock iPhone.”
+
+### Comparison
+
+| Setup | Physical USB host | Who decrypts | Feasible on stock App Store iOS? |
+|-------|-------------------|--------------|----------------------------------|
+| F. File share phone → laptop | iOS | N/A (needs clear FS) | Yes for FAT/exFAT; **no for BitLocker** |
+| G. Block relay phone → laptop | iOS | Laptop (dislocker) | **No** without DriverKit/raw I/O |
+| H. Remote UI; USB on laptop | Laptop | Laptop | **Yes** |
+| I. Pi/bridge in the middle | Bridge | Bridge or laptop | Yes as separate hardware product |
+
+---
+
 ## Recommended conclusion for this project
 
 | Goal | Feasible? |
@@ -156,9 +221,11 @@ Without that gate opening (Apple API change, or a DEXT + owned hardware strategy
 | Reuse this Python codebase on iOS | **No** |
 | Port libdislocker crypto into a native iOS app for **volume image / container** workflows | **Yes**, niche; still needs NTFS/FAT userspace stack |
 | iPad DriverKit unlocker for **vendor-owned** drives | **Theoretically**, large separate product; not a GUI port |
+| USB on iOS + virtual mount on nearby laptop (BitLocker) | **No** for stock apps (same raw-I/O gate); file share only helps non-BitLocker volumes |
+| USB on laptop + iOS companion remote UI | **Yes**; extends this project without fighting the sandbox |
 | Wait for Apple/Microsoft native BitLocker To Go on iOS | Unknown; no public commitment; Files still has no unlock UI |
 
-**Practical alternatives for users who need mobile access to BitLocker data today:** unlock on Windows/macOS/Linux (this app), copy clear files to iOS; or stop using BitLocker To Go for cross-platform removable media and use a container format (e.g. VeraCrypt file on exFAT) that apps like Disk Decipher can open—or cloud sync of cleartext/encrypted files designed for mobile.
+**Practical alternatives for users who need mobile access to BitLocker data today:** unlock on Windows/macOS/Linux (this app), copy clear files to iOS; or stop using BitLocker To Go for cross-platform removable media and use a container format (e.g. VeraCrypt file on exFAT) that apps like Disk Decipher can open—or cloud sync of cleartext/encrypted files designed for mobile. If the goal is “use the phone while traveling with a laptop nearby,” a **remote-control companion** for this desktop app is far more realistic than putting the USB on the phone.
 
 ---
 
@@ -169,5 +236,6 @@ Without that gate opening (Apple API change, or a DEXT + owned hardware strategy
 - DriverKit USB entitlements tied to vendor IDs: [Requesting Entitlements for DriverKit](https://developer.apple.com/documentation/DriverKit/requesting-entitlements-for-driverkit-development)
 - Disk Decipher FAQ — no raw USB full-disk encryption on iOS: [disk-decipher.app/faq](https://disk-decipher.app/faq/)
 - Upstream dislocker (FUSE + library split): [github.com/Aorimn/dislocker](https://github.com/Aorimn/dislocker)
+- Desktop NBD block-export pattern (macOS→Linux, not iOS): e.g. nbdkit + nbd-client workflows
 
 *Document prepared as a research note for dislocker-gui; no iOS implementation is implied.*
