@@ -41,15 +41,35 @@ def run(
     if len(argv) == 1 and any(ch in argv[0] for ch in ("|", ";", "&&", "||", ">")):
         raise ValueError("refusing shell-like single-string argv")
 
-    completed = subprocess.run(
-        list(argv),
-        input=stdin_data,
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-        env=env,
-    )
+    try:
+        completed = subprocess.run(
+            list(argv),
+            input=stdin_data,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Unmount/detach can hang when media was yanked; treat as soft failure
+        # so callers can escalate to force teardown instead of crashing.
+        out = exc.stdout or ""
+        err = exc.stderr or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", errors="replace")
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", errors="replace")
+        secs = timeout if timeout is not None else "?"
+        result = CommandResult(
+            argv=tuple(argv),
+            returncode=124,
+            stdout=out,
+            stderr=(err.strip() + f"\ncommand timed out after {secs}s").strip(),
+        )
+        if check:
+            raise
+        return result
     result = CommandResult(
         argv=tuple(argv),
         returncode=completed.returncode,

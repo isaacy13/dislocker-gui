@@ -155,19 +155,29 @@ class LinuxMountBackend:
             self._rollback(session, deps, log)
             raise
 
-    def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
+    def unmount(
+        self,
+        session: MountSession,
+        deps: DepsStatus,
+        log: LogFn,
+        *,
+        force: bool = False,
+    ) -> None:
         umount = deps.paths.get("umount") or "umount"
         errors: list[str] = []
-        if session.clear_mount:
-            log(f"Unmounting {session.clear_mount}…")
-            res = run([umount, session.clear_mount], timeout=60)
-            if not res.ok and not _umount_already_gone(res.stderr):
-                errors.append(res.stderr.strip() or f"umount failed: {session.clear_mount}")
-        if session.fuse_mount:
-            log(f"Unmounting FUSE mount {session.fuse_mount}…")
-            res = run([umount, session.fuse_mount], timeout=60)
-            if not res.ok and not _umount_already_gone(res.stderr):
-                errors.append(res.stderr.strip() or f"umount failed: {session.fuse_mount}")
+
+        if not force and not session.readonly:
+            log("Syncing pending writes…")
+            run(["sync"], timeout=30)
+
+        if session.clear_mount and not _linux_unmount_path(
+            session.clear_mount, umount, log, force=force, label="volume"
+        ):
+            errors.append(f"umount failed: {session.clear_mount}")
+        if session.fuse_mount and not _linux_unmount_path(
+            session.fuse_mount, umount, log, force=force, label="FUSE"
+        ):
+            errors.append(f"umount failed: {session.fuse_mount}")
         _cleanup_staging(session)
         if errors:
             raise RunnerError("Eject incomplete: " + "; ".join(errors))
@@ -175,6 +185,8 @@ class LinuxMountBackend:
 
     def session_active(self, session: MountSession) -> bool:
         if not session.clear_mount:
+            return False
+        if session.device and not os.path.exists(session.device):
             return False
         findmnt = which_findmnt()
         if findmnt:
@@ -187,20 +199,51 @@ class LinuxMountBackend:
     def _rollback(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
         log("Rolling back partial mount…")
         try:
-            # Best-effort: swallow eject errors during rollback.
-            umount = deps.paths.get("umount") or "umount"
-            if session.clear_mount:
-                run([umount, session.clear_mount], timeout=60)
-            if session.fuse_mount:
-                run([umount, session.fuse_mount], timeout=60)
-            _cleanup_staging(session)
+            self.unmount(session, deps, log, force=True)
         except Exception as exc:
             log(f"Rollback warning: {exc}")
 
 
+def _linux_unmount_path(
+    mountpoint: str,
+    umount: str,
+    log: LogFn,
+    *,
+    force: bool,
+    label: str,
+) -> bool:
+    """Unmount with soft → force → lazy escalation. Returns True on success."""
+    soft_timeout = 15.0
+    force_timeout = 12.0
+
+    def attempt(argv: list[str], timeout: float) -> bool:
+        res = run(argv, timeout=timeout)
+        return res.ok or _umount_already_gone(res.stderr)
+
+    if not force:
+        log(f"Unmounting {label} {mountpoint}…")
+        if attempt([umount, mountpoint], soft_timeout):
+            return True
+        log(f"{label} busy — forcing unmount…")
+
+    else:
+        log(f"Forcing {label} unmount {mountpoint}…")
+
+    if attempt([umount, "-f", mountpoint], force_timeout):
+        return True
+    # Lazy unmount detaches immediately so the device can disappear safely.
+    log(f"Lazy-unmounting {label} {mountpoint}…")
+    return attempt([umount, "-l", mountpoint], force_timeout)
+
+
 def _umount_already_gone(stderr: str) -> bool:
     text = (stderr or "").lower()
-    return "not mounted" in text or "no mount point" in text or "not currently mounted" in text
+    return (
+        "not mounted" in text
+        or "no mount point" in text
+        or "not currently mounted" in text
+        or "no such file" in text
+    )
 
 
 def which_findmnt() -> str | None:

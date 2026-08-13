@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -194,8 +195,12 @@ class MainWindow(QMainWindow):
         self.mount_path_label.setWordWrap(True)
         self.mount_path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         mounted_layout.addWidget(self.mount_path_label)
-        tip = QLabel("Always use Safely Eject before unplugging the drive.")
+        tip = QLabel(
+            "Always use Safely Eject before unplugging. "
+            "Yanking a mounted drive can kernel-panic macOS (IOMedia busy timeout)."
+        )
         tip.setObjectName("helperLabel")
+        tip.setWordWrap(True)
         mounted_layout.addWidget(tip)
         mounted_btns = QHBoxLayout()
         self.open_btn = QPushButton("Open folder")
@@ -307,6 +312,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._on_escape)
+
+        self._device_watch = QTimer(self)
+        self._device_watch.setInterval(2000)
+        self._device_watch.timeout.connect(self._check_device_present)
 
         self.refresh_deps()
         self.refresh_disks()
@@ -513,7 +522,28 @@ class MainWindow(QMainWindow):
         self.unlock_card.setVisible(not mounted)
         if mounted and self.session is not None:
             self.mount_path_label.setText(self.session.clear_mount)
+            if not self._device_watch.isActive():
+                self._device_watch.start()
+        else:
+            self._device_watch.stop()
         self._on_selection_changed()
+
+    def _check_device_present(self) -> None:
+        """Detect USB yank early and force-tear down before the 60s IOMedia panic."""
+        if self.session is None or self.mock:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if self.session.platform == "mock":
+            return
+        device = self.session.device
+        if not device or os.path.exists(device):
+            return
+        self._log(
+            f"Drive disconnected ({device}) — starting emergency force eject "
+            "to avoid a kernel busy-timeout panic…"
+        )
+        self.eject_mounted(force=True)
 
     # --- mount / eject ------------------------------------------------
     def mount_selected(self) -> None:
@@ -604,14 +634,17 @@ class MainWindow(QMainWindow):
         self.secret_edit.setFocus()
         self.secret_edit.selectAll()
 
-    def eject_mounted(self) -> None:
+    def eject_mounted(self, *, force: bool = False) -> None:
         if self.session is None:
             return
-        self._set_busy(True, "Ejecting…")
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._set_busy(True, "Force ejecting…" if force else "Ejecting…")
         worker = UnmountWorker(
             self.deps,
             mock=self.mock or self.session.platform == "mock",
             session_file=self._session_file,
+            force=force,
             parent=self,
         )
         worker.log_line.connect(self._log)
@@ -630,7 +663,19 @@ class MainWindow(QMainWindow):
     def _on_eject_err(self, message: str) -> None:
         self._set_busy(False, "Eject failed")
         self._log(f"Error: {message}")
-        QMessageBox.critical(self, "Eject failed", message)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("Eject failed")
+        box.setText(message)
+        box.setInformativeText(
+            "The volume may still be busy (Finder, Spotlight, or another app). "
+            "Force Eject terminates holders and uses diskutil/hdiutil force flags."
+        )
+        force_btn = box.addButton("Force Eject", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() == force_btn and self.session is not None:
+            self.eject_mounted(force=True)
 
     def open_mounted(self) -> None:
         if not self.session:
@@ -641,7 +686,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open failed", str(exc))
 
     def _restore_session(self) -> None:
-        session = reconcile_session(self.deps, mock=self.mock, session_file=self._session_file)
+        session = reconcile_session(
+            self.deps,
+            mock=self.mock,
+            session_file=self._session_file,
+            log=self._log,
+        )
         if session is None:
             leftover = load_session(self._session_file)
             if leftover:
@@ -700,10 +750,35 @@ class MainWindow(QMainWindow):
                         mock=self.mock or self.session.platform == "mock",
                         session_file=self._session_file,
                         elevated=self.mock,
+                        force=False,
                     )
                     self.session = None
                 except Exception as exc:
-                    QMessageBox.critical(self, "Eject failed", str(exc))
-                    event.ignore()
-                    return
+                    retry = QMessageBox.question(
+                        self,
+                        "Eject failed",
+                        f"{exc}\n\nTry Force Eject before quitting?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if retry == QMessageBox.StandardButton.Yes:
+                        try:
+                            from dislocker_gui.runner import unmount_volume
+
+                            unmount_volume(
+                                self.deps,
+                                log=self._log,
+                                mock=self.mock or self.session.platform == "mock",
+                                session_file=self._session_file,
+                                elevated=self.mock,
+                                force=True,
+                            )
+                            self.session = None
+                        except Exception as exc2:
+                            QMessageBox.critical(self, "Force eject failed", str(exc2))
+                            event.ignore()
+                            return
+                    else:
+                        event.ignore()
+                        return
         event.accept()

@@ -76,7 +76,13 @@ def main(argv: list[str] | None = None) -> int:
             if existing is None:
                 raise RunnerError("No active mount session to eject.")
             assert_safe_session_paths(existing, home=user_home)
-            unmount_volume(deps, log, session_file=sess, elevated=True)
+            unmount_volume(
+                deps,
+                log,
+                session_file=sess,
+                elevated=True,
+                force=bool(payload.get("force", False)),
+            )
         return EXIT_OK
     except (ValueError, KeyError, TypeError) as exc:
         print(f"validation error: {exc}", file=sys.stderr)
@@ -100,7 +106,7 @@ def _validate(payload: dict, *, expected_action: str, expected_uid: int) -> None
         "readonly",
         "volume_label",
     }
-    allowed_unmount = {"action", "uid", "gid"}
+    allowed_unmount = {"action", "uid", "gid", "force"}
     allowed = allowed_mount if expected_action == "mount" else allowed_unmount
     extra = set(payload) - allowed
     if extra:
@@ -111,6 +117,12 @@ def _validate(payload: dict, *, expected_action: str, expected_uid: int) -> None
         raise ValueError("uid mismatch")
     if "gid" not in payload:
         raise ValueError("gid required")
+    if (
+        expected_action == "unmount"
+        and "force" in payload
+        and not isinstance(payload["force"], bool)
+    ):
+        raise ValueError("force must be a boolean")
     # gid must belong to the same user (primary group check is best-effort)
     try:
         pw = pwd.getpwuid(expected_uid)

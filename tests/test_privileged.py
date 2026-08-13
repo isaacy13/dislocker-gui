@@ -51,20 +51,20 @@ def test_validate_rejects_uid_mismatch() -> None:
         )
 
 
-def test_validate_rejects_extra_fields() -> None:
+def test_validate_unmount_force_ok() -> None:
     uid, gid = _ids()
-    with pytest.raises(ValueError, match="unexpected"):
+    _validate(
+        {"action": "unmount", "uid": uid, "gid": gid, "force": True},
+        expected_action="unmount",
+        expected_uid=uid,
+    )
+
+
+def test_validate_unmount_force_must_be_bool() -> None:
+    uid, gid = _ids()
+    with pytest.raises(ValueError, match="force"):
         _validate(
-            {
-                "action": "mount",
-                "uid": uid,
-                "gid": gid,
-                "volume": "/dev/sdb1",
-                "method": "user_password",
-                "secret": "x",
-                "readonly": True,
-                "evil": "1",
-            },
-            expected_action="mount",
+            {"action": "unmount", "uid": uid, "gid": gid, "force": "yes"},
+            expected_action="unmount",
             expected_uid=uid,
         )

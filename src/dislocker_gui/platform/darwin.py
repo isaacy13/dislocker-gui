@@ -221,37 +221,53 @@ class DarwinMountBackend:
             self._rollback(session, deps, log)
             raise
 
-    def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
+    def unmount(
+        self,
+        session: MountSession,
+        deps: DepsStatus,
+        log: LogFn,
+        *,
+        force: bool = False,
+    ) -> None:
         umount = deps.paths.get("umount") or "umount"
         hdiutil = deps.paths.get("hdiutil") or "hdiutil"
         diskutil = deps.paths.get("diskutil") or "diskutil"
         errors: list[str] = []
 
-        if session.clear_mount:
-            log(f"Unmounting {session.clear_mount}…")
-            res = run([diskutil, "unmount", session.clear_mount], timeout=60)
-            if not res.ok:
-                res2 = run([umount, session.clear_mount], timeout=30)
-                if not res2.ok and not _umount_already_gone(res2.stderr + res.stderr):
-                    errors.append(
-                        res2.stderr.strip() or res.stderr.strip() or "volume unmount failed"
-                    )
+        # Flush pending writes before soft eject (skip on emergency force path).
+        if not force and not session.readonly:
+            log("Syncing pending writes…")
+            run(["sync"], timeout=30)
 
-        if session.raw_disk:
-            log(f"Detaching {session.raw_disk}…")
-            res = run([hdiutil, "detach", session.raw_disk], timeout=60)
-            if not res.ok and "not attached" not in (res.stderr or "").lower():
-                errors.append(res.stderr.strip() or f"hdiutil detach failed: {session.raw_disk}")
+        if session.clear_mount and not _darwin_unmount_path(
+            session.clear_mount,
+            diskutil=diskutil,
+            umount=umount,
+            log=log,
+            force=force,
+            label="volume",
+        ):
+            errors.append(f"volume unmount failed: {session.clear_mount}")
 
-        if session.fuse_mount:
-            log(f"Unmounting FUSE mount {session.fuse_mount}…")
-            res = run([umount, session.fuse_mount], timeout=60)
-            if not res.ok:
-                res2 = run([diskutil, "unmount", session.fuse_mount], timeout=30)
-                if not res2.ok and not _umount_already_gone(res.stderr + res2.stderr):
-                    errors.append(
-                        res2.stderr.strip() or res.stderr.strip() or "FUSE unmount failed"
-                    )
+        if session.raw_disk and not _darwin_detach_disk(
+            session.raw_disk,
+            hdiutil=hdiutil,
+            diskutil=diskutil,
+            log=log,
+            force=force,
+        ):
+            errors.append(f"hdiutil detach failed: {session.raw_disk}")
+
+        if session.fuse_mount and not _darwin_unmount_path(
+            session.fuse_mount,
+            diskutil=diskutil,
+            umount=umount,
+            log=log,
+            force=force,
+            label="FUSE",
+            prefer_umount=True,
+        ):
+            errors.append(f"FUSE unmount failed: {session.fuse_mount}")
 
         if session.fuse_mount:
             parent = Path(session.fuse_mount).parent
@@ -264,26 +280,129 @@ class DarwinMountBackend:
     def session_active(self, session: MountSession) -> bool:
         if not session.clear_mount:
             return False
+        # If the USB/device was yanked, clear mount may linger as a stale path;
+        # treat missing underlying device as inactive so reconcile can clean up.
+        if session.device and not os.path.exists(session.device):
+            return False
         return Path(session.clear_mount).is_dir() and os.path.ismount(session.clear_mount)
 
     def _rollback(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
         log("Rolling back partial mount…")
         try:
-            umount = deps.paths.get("umount") or "umount"
-            hdiutil = deps.paths.get("hdiutil") or "hdiutil"
-            diskutil = deps.paths.get("diskutil") or "diskutil"
-            if session.clear_mount:
-                run([diskutil, "unmount", session.clear_mount], timeout=60)
-                run([umount, session.clear_mount], timeout=30)
-            if session.raw_disk:
-                run([hdiutil, "detach", session.raw_disk], timeout=60)
-            if session.fuse_mount:
-                run([umount, session.fuse_mount], timeout=60)
-                parent = Path(session.fuse_mount).parent
-                if parent.name.startswith("darwin-"):
-                    shutil.rmtree(parent, ignore_errors=True)
+            self.unmount(session, deps, log, force=True)
         except Exception as exc:
             log(f"Rollback warning: {exc}")
+
+
+def _darwin_unmount_path(
+    mountpoint: str,
+    *,
+    diskutil: str,
+    umount: str,
+    log: LogFn,
+    force: bool,
+    label: str,
+    prefer_umount: bool = False,
+) -> bool:
+    """Unmount a path, escalating to force when busy. Returns True on success."""
+    soft_timeout = 15.0
+    force_timeout = 12.0
+
+    def soft() -> bool:
+        log(f"Unmounting {label} {mountpoint}…")
+        attempts: list[list[str]]
+        if prefer_umount:
+            attempts = [
+                [umount, mountpoint],
+                [diskutil, "unmount", mountpoint],
+            ]
+        else:
+            attempts = [
+                [diskutil, "unmount", mountpoint],
+                [umount, mountpoint],
+            ]
+        for argv in attempts:
+            res = run(argv, timeout=soft_timeout)
+            if res.ok or _umount_already_gone(res.stderr):
+                return True
+        return False
+
+    def hard() -> bool:
+        log(f"Forcing {label} unmount {mountpoint}…")
+        _best_effort_release_holders(mountpoint, log)
+        attempts = [
+            [diskutil, "unmount", "force", mountpoint],
+            [umount, "-f", mountpoint],
+            [diskutil, "unmount", "force", mountpoint],
+        ]
+        for argv in attempts:
+            res = run(argv, timeout=force_timeout)
+            if res.ok or _umount_already_gone(res.stderr):
+                return True
+        return False
+
+    if force:
+        return hard()
+    if soft():
+        return True
+    return hard()
+
+
+def _darwin_detach_disk(
+    raw_disk: str,
+    *,
+    hdiutil: str,
+    diskutil: str,
+    log: LogFn,
+    force: bool,
+) -> bool:
+    """Detach an hdiutil disk image, escalating to -force. Returns True on success."""
+
+    def gone(stderr: str) -> bool:
+        text = (stderr or "").lower()
+        return "not attached" in text or "no such" in text or _umount_already_gone(stderr)
+
+    if not force:
+        log(f"Detaching {raw_disk}…")
+        res = run([hdiutil, "detach", raw_disk], timeout=15)
+        if res.ok or gone(res.stderr):
+            return True
+
+    log(f"Forcing detach of {raw_disk}…")
+    res = run([hdiutil, "detach", "-force", raw_disk], timeout=12)
+    if res.ok or gone(res.stderr):
+        return True
+    # Nuclear: unmount every volume on the attached disk image.
+    res2 = run([diskutil, "unmountDisk", "force", raw_disk], timeout=12)
+    if res2.ok or gone(res2.stderr):
+        res3 = run([hdiutil, "detach", "-force", raw_disk], timeout=12)
+        if res3.ok or gone(res3.stderr):
+            return True
+    return False
+
+
+def _best_effort_release_holders(mountpoint: str, log: LogFn) -> None:
+    """SIGTERM processes that still have files open on the mount (Finder, etc.)."""
+    res = run(["lsof", "-t", mountpoint], timeout=5)
+    if not res.ok or not res.stdout.strip():
+        return
+    pids: list[int] = []
+    for token in res.stdout.split():
+        try:
+            pid = int(token)
+        except ValueError:
+            continue
+        if pid > 1 and pid != os.getpid():
+            pids.append(pid)
+    if not pids:
+        return
+    log(f"Closing processes holding {mountpoint}: {', '.join(str(p) for p in pids)}")
+    for pid in pids:
+        try:
+            os.kill(pid, 15)  # SIGTERM
+        except OSError:
+            continue
+    time.sleep(0.4)
 
 
 def _umount_already_gone(stderr: str) -> bool:
@@ -293,6 +412,8 @@ def _umount_already_gone(stderr: str) -> bool:
         or "no mount point" in text
         or "not currently mounted" in text
         or "could not find" in text
+        or "no such file" in text
+        or "does not exist" in text
     )
 
 

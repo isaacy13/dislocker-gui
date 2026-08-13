@@ -54,7 +54,7 @@ def run_elevated_mount(
     return session
 
 
-def run_elevated_unmount(log: LogFn, *, session_path: Path) -> None:
+def run_elevated_unmount(log: LogFn, *, session_path: Path, force: bool = False) -> None:
     """Elevate and unmount the active session."""
     del session_path  # privileged child derives the trusted session path from uid
     log("Administrator privileges required for eject…")
@@ -63,6 +63,7 @@ def run_elevated_unmount(log: LogFn, *, session_path: Path) -> None:
             "action": "unmount",
             "uid": os.getuid(),
             "gid": os.getgid(),
+            "force": bool(force),
         }
     )
     try:
