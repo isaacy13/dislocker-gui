@@ -69,8 +69,13 @@ def unmount_volume(
     mock: bool = False,
     session_file: Path | None = None,
     elevated: bool = False,
+    force: bool = False,
 ) -> None:
-    """Safely eject the active session."""
+    """Safely eject the active session.
+
+    Soft unmount escalates to force automatically when the volume is busy.
+    Pass ``force=True`` for emergency teardown (e.g. underlying device yanked).
+    """
     log = log or (lambda _msg: None)
     deps = deps or discover_deps()
     target = session_file or session_path()
@@ -87,13 +92,30 @@ def unmount_volume(
     except ValueError as exc:
         raise RunnerError(str(exc)) from exc
 
+    device_gone = (
+        session.platform != "mock" and bool(session.device) and not os.path.exists(session.device)
+    )
+    if device_gone:
+        force = True
+        log(
+            "Underlying device is gone (drive was unplugged). "
+            "Forcing emergency eject to avoid a stuck IOMedia/FUSE stack…"
+        )
+
     if not mock and session.platform != "mock" and not elevated and os.geteuid() != 0:
         from dislocker_gui.elevate import run_elevated_unmount
 
-        run_elevated_unmount(log, session_path=target)
+        run_elevated_unmount(log, session_path=target, force=force)
         return
 
-    backend.unmount(session, deps, log)
+    try:
+        backend.unmount(session, deps, log, force=force)
+    except RunnerError:
+        if not device_gone:
+            raise
+        # Device already vanished — clear session so the UI is not stuck, even
+        # if some layers could not be torn down cleanly.
+        log("Emergency eject finished with warnings; clearing session.")
     clear_session(target)
 
 
@@ -103,14 +125,41 @@ def reconcile_session(
     backend: MountBackend | None = None,
     mock: bool = False,
     session_file: Path | None = None,
+    log: LogFn | None = None,
 ) -> MountSession | None:
-    """Return active session if mounts still exist; otherwise clear stale state."""
+    """Return active session if mounts still exist; otherwise clear stale state.
+
+    When the underlying device disappeared but mounts linger, attempt a
+    best-effort force eject so macOS does not sit in a busy IOMedia state.
+    """
+    log = log or (lambda _msg: None)
     target = session_file or session_path()
     session = load_session(target)
     if session is None:
         return None
     if backend is None:
         backend = get_mount_backend(mock=mock or session.platform == "mock")
+
+    device_gone = (
+        session.platform != "mock" and bool(session.device) and not os.path.exists(session.device)
+    )
+    if device_gone:
+        log("Device missing while session active — attempting emergency eject.")
+        try:
+            unmount_volume(
+                deps,
+                log,
+                backend=backend,
+                mock=mock,
+                session_file=target,
+                elevated=os.geteuid() == 0 or mock,
+                force=True,
+            )
+        except Exception as exc:
+            log(f"Emergency eject warning: {exc}")
+            clear_session(target)
+        return None
+
     if backend.session_active(session):
         return session
     clear_session(target)

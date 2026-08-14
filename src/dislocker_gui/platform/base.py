@@ -33,8 +33,19 @@ class MountBackend(Protocol):
         """Unlock and mount; return session state."""
         ...
 
-    def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
-        """Tear down clear mount, raw disk (if any), and FUSE mount."""
+    def unmount(
+        self,
+        session: MountSession,
+        deps: DepsStatus,
+        log: LogFn,
+        *,
+        force: bool = False,
+    ) -> None:
+        """Tear down clear mount, raw disk (if any), and FUSE mount.
+
+        When ``force`` is True, skip soft attempts and use force flags
+        immediately (emergency teardown after a device yank).
+        """
         ...
 
     def session_active(self, session: MountSession) -> bool:

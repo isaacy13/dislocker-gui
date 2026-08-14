@@ -1,3 +1,13 @@
+0.2.2 — Force eject & IOMedia panic mitigation
+
+- Safely Eject escalates soft → force unmount automatically when busy
+  (`diskutil unmount force`, `umount -f`, `hdiutil detach -force`, Linux `umount -l`)
+- Detect yanked/missing BitLocker devices and run emergency force teardown
+  before macOS can hit the 60s `IOMediaBSDClient` busy-timeout kernel panic
+- GUI polls for drive removal while mounted; eject failures offer Force Eject
+- Treat hung unmount/detach commands as soft failures (no crash on timeout)
+- Close processes holding the mount open before force unmount
+
 0.2.1 — BitLocker detection & UI fixes
 
 - Detect BitLocker via on-disk `-FVE-FS-` / To Go signatures (macOS whole disks + Microsoft Basic Data partitions, Linux unknown fstype)

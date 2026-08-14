@@ -76,6 +76,8 @@ chmod +x run.sh
 
 Always use **Safely Eject** in this app. Ejecting only from a file manager can leave the FUSE layer mounted and risks data loss.
 
+On macOS, yanking a still-mounted USB BitLocker drive (especially ExFAT) can trigger a kernel panic (`IOMediaBSDClient` busy timeout). Safely Eject now force-escalates when a volume is busy, and the app watches for sudden disconnects to tear down the FUSE/`hdiutil` stack immediately.
+
 ### Mock / demo mode
 
 ```bash
@@ -131,7 +133,8 @@ pytest
 ## Safety notes
 
 - Default mounts are **read-only**. Writes go through to the underlying BitLocker volume.
-- Do not yank USB drives while mounted.
+- Always use **Safely Eject**. If eject fails, use **Force Eject** (kills holders + force flags).
+- Do not yank USB drives while mounted — on macOS this can panic the kernel (`IOMediaBSDClient` busy timeout). If the drive is already gone, leave the app open so it can emergency-teardown.
 - Never commit recovery keys or `.bek` files.
 
 ## License

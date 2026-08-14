@@ -16,3 +16,10 @@ def test_run_echo() -> None:
 def test_refuse_shell_like_argv() -> None:
     with pytest.raises(ValueError):
         run(["echo hi | cat"])
+
+
+def test_run_timeout_returns_result_not_raise() -> None:
+    result = run(["sleep", "2"], timeout=0.1)
+    assert not result.ok
+    assert result.returncode == 124
+    assert "timed out" in result.stderr.lower()

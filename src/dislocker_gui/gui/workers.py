@@ -60,12 +60,14 @@ class UnmountWorker(QThread):
         *,
         mock: bool = False,
         session_file: Path | None = None,
+        force: bool = False,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._deps = deps
         self._mock = mock
         self._session_file = session_file
+        self._force = force
 
     def run(self) -> None:
         try:
@@ -75,6 +77,7 @@ class UnmountWorker(QThread):
                 mock=self._mock,
                 session_file=self._session_file,
                 elevated=self._mock,
+                force=self._force,
             )
             self.finished_ok.emit()
         except Exception as exc:

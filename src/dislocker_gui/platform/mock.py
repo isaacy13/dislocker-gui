@@ -90,9 +90,19 @@ class MockMountBackend:
         self._active = session
         return session
 
-    def unmount(self, session: MountSession, deps: DepsStatus, log: LogFn) -> None:
+    def unmount(
+        self,
+        session: MountSession,
+        deps: DepsStatus,
+        log: LogFn,
+        *,
+        force: bool = False,
+    ) -> None:
         del deps
-        log(f"[mock] Unmounting {session.clear_mount}…")
+        if force:
+            log(f"[mock] Force-unmounting {session.clear_mount}…")
+        else:
+            log(f"[mock] Unmounting {session.clear_mount}…")
         time.sleep(0.1)
         for path in (session.clear_mount, session.fuse_mount):
             p = Path(path)
